@@ -14,14 +14,14 @@ std::uint32_t read_be(const Bytes& bytes,std::size_t at){require(at<=bytes.size(
 std::uint32_t adler(const Bytes& bytes){std::uint32_t a=1,b=0;for(auto value:bytes){a=(a+value)%65521;b=(b+a)%65521;}return (b<<16)|a;}
 bool valid_image(const DebugReportImage& image){return image.width&&image.height&&image.width<=1920&&image.height<=1080&&image.rgba.size()==std::uint64_t(image.width)*image.height*4;}
 void chunk(Bytes& out,const char* name,const Bytes& data){be32(out,std::uint32_t(data.size()));const auto start=out.size();out.insert(out.end(),name,name+4);out.insert(out.end(),data.begin(),data.end());be32(out,debug_report_crc32(out.data()+start,4+data.size()));}
-bool allowed(std::string_view name){constexpr std::string_view names[]={"report.json","system.json","settings.json","model.json","scene.json","diagnostics.log","README.txt","screenshot.png"};for(auto value:names)if(name==value)return true;return false;}
+bool allowed(std::string_view name){constexpr std::string_view names[]={"report.json","system.json","settings.json","model.json","scene.json","diagnostics.log","README.txt","screenshot.png","runtime.log","enshrouded.log","avatar-loading.log"};for(auto value:names)if(name==value)return true;return false;}
 }
 std::uint32_t debug_report_crc32(const std::uint8_t* data,std::size_t size)noexcept{
     static const auto table=[](){std::array<std::uint32_t,256> result{};for(unsigned i=0;i<256;++i){auto value=std::uint32_t(i);for(unsigned bit=0;bit<8;++bit)value=(value>>1)^((value&1)?0xedb88320u:0);result[i]=value;}return result;}();
     std::uint32_t value=0xffffffffu;for(std::size_t i=0;i<size;++i)value=table[(value^data[i])&255]^(value>>8);return value^0xffffffffu;
 }
 bool write_debug_report_zip(const DebugReportContents& files,const DebugReportSink& sink)noexcept{try{
-    if(!sink||files.size()<7||files.size()>8)return false;
+    if(!sink||files.size()<7||files.size()>11)return false;
     std::set<std::string> names;std::size_t total=22;
     for(const auto& file:files){if(!allowed(file.name)||!names.insert(file.name).second||file.bytes.size()>debug_report_archive_limit)return false;
         const auto required=file.bytes.size()+76+file.name.size()*2;if(required>debug_report_archive_limit-total)return false;total+=required;}

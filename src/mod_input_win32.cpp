@@ -2,6 +2,8 @@
 #include "mod_settings_service.hpp"
 #include "native_owner_profile.hpp"
 #include "runtime_log.hpp"
+#include "standalone_files.hpp"
+#include "sha256.hpp"
 #include <atomic>
 #include <array>
 #include <cstring>
@@ -10,6 +12,8 @@
 #include <vector>
 #include <algorithm>
 #include <stdexcept>
+#include <chrono>
+#include <cstdio>
 namespace evrm {
 namespace {
 constexpr wchar_t property_name[]=L"EnshroudedVRM.ModInput.1";
@@ -18,6 +22,7 @@ using Cursor=decltype(&SetCursor);using Def=decltype(&DefWindowProcW);
 using Capture=decltype(&SetCapture);using Release=decltype(&ReleaseCapture);
 struct Functions {Raw raw=nullptr;Clip clip=nullptr;Warp warp=nullptr;Cursor cursor=nullptr;Def def=nullptr;Capture capture=nullptr;Release release=nullptr;};
 Functions originals;
+std::array<bool,3> chained_input{};
 template<class Function>Function procedure_address(HMODULE module,const char* name)noexcept {
     const auto address=GetProcAddress(module,name);Function result=nullptr;
     static_assert(sizeof result==sizeof address);std::memcpy(&result,&address,sizeof result);return result;
@@ -75,14 +80,14 @@ std::uint32_t message_time()noexcept {
 }
 BOOL real_clip(const RECT* rectangle)noexcept {
 #ifdef EVRM_MOD_INPUT_TESTING
-    (void)rectangle;++counters.clips;return TRUE;
+    ++counters.clips;return chained_input[1]?originals.clip(rectangle):TRUE;
 #else
     return originals.clip(rectangle);
 #endif
 }
 BOOL real_warp(int x,int y)noexcept {
 #ifdef EVRM_MOD_INPUT_TESTING
-    (void)x;(void)y;++counters.cursor_moves;return TRUE;
+    ++counters.cursor_moves;return chained_input[2]?originals.warp(x,y):TRUE;
 #else
     return originals.warp(x,y);
 #endif
@@ -182,6 +187,48 @@ bool image_copy(HMODULE image,std::size_t rva,void* data,std::size_t size,std::s
     SIZE_T copied=0;return ReadProcessMemory(GetCurrentProcess(),reinterpret_cast<std::uint8_t*>(image)+rva,data,size,&copied)&&copied==size;
 }
 struct Import {void** slot=nullptr;void* expected=nullptr;void* replacement=nullptr;};
+bool known_input_provider(void* target) {
+    struct Provider {HMODULE module=nullptr;std::vector<std::unique_ptr<detail::StandaloneFile>> files;};
+    static Provider provider;static std::once_flag once;
+    std::call_once(once,[]{
+        HMODULE held=nullptr;
+        try {
+            std::array<wchar_t,32768> executable{},mapped{};
+            const auto n=GetModuleFileNameW(nullptr,executable.data(),DWORD(executable.size()));
+            if(!n||n>=executable.size())return;
+            const auto root=std::filesystem::path(executable.data()).parent_path();
+            auto path=root/L"kiln/services/kiln-ui.dll";path.make_preferred();
+            if(!GetModuleHandleExW(0,path.c_str(),&held))return; // Query only; never load a provider.
+            const auto count=GetModuleFileNameW(held,mapped.data(),DWORD(mapped.size()));
+            if(count&&count<mapped.size()&&detail::same_standalone_path(path,mapped.data())) {
+                std::vector<std::unique_ptr<detail::StandaloneFile>> files;
+                for(const auto& directory:{root,root/L"kiln",root/L"kiln/services"})files.push_back(std::make_unique<detail::StandaloneFile>(directory,true));
+                auto file=std::make_unique<detail::StandaloneFile>(path,false,detail::StandaloneReadPolicy::ImmutablePackage);
+                const auto bytes=file->read(16*1024*1024);const auto digest=detail::sha256(bytes.data(),bytes.size());
+                char hex[65]{};const char alphabet[]="0123456789abcdef";
+                for(std::size_t i=0;i<digest.size();++i){hex[2*i]=alphabet[digest[i]>>4];hex[2*i+1]=alphabet[digest[i]&15];}
+#if defined(EVRM_MOD_INPUT_TESTING) && defined(EVRM_KILN_TEST_HASH)
+#define EVRM_INPUT_STRING_INNER(value) #value
+#define EVRM_INPUT_STRING(value) EVRM_INPUT_STRING_INNER(value)
+                constexpr const char* expected=EVRM_INPUT_STRING(EVRM_KILN_TEST_HASH);
+#else
+                // Explicit compatibility with the reviewed 0.2.0-dev.31.15 provider.
+                constexpr const char* expected="9edf08a9332b74f7101d7bf47479d77b95649ae2090287d7a77cd4b3c7bbc13a";
+#endif
+                HMODULE pinned=nullptr;
+                if(!std::strcmp(hex,expected)&&GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
+                        reinterpret_cast<LPCWSTR>(held),&pinned)&&pinned==held) {
+                    files.push_back(std::move(file));provider.files=std::move(files);provider.module=pinned;
+                }
+            }
+        }catch(...){}
+        if(held)FreeLibrary(held);
+    });
+    MEMORY_BASIC_INFORMATION memory{};
+    return provider.module&&target&&VirtualQuery(target,&memory,sizeof memory)==sizeof memory&&memory.AllocationBase==provider.module&&
+        memory.Type==MEM_IMAGE&&memory.State==MEM_COMMIT&&!(memory.Protect&(PAGE_GUARD|PAGE_NOACCESS))&&
+        (memory.Protect&(PAGE_EXECUTE|PAGE_EXECUTE_READ|PAGE_EXECUTE_READWRITE|PAGE_EXECUTE_WRITECOPY));
+}
 bool initialize_imports(){
     const auto user=GetModuleHandleW(L"user32.dll");const auto image=GetModuleHandleW(nullptr);if(!user||!image)return false;
     originals={procedure_address<Raw>(user,"GetRawInputData"),procedure_address<Clip>(user,"ClipCursor"),
@@ -202,6 +249,7 @@ bool initialize_imports(){
     std::vector<void*> expected={reinterpret_cast<void*>(originals.raw),reinterpret_cast<void*>(originals.clip),reinterpret_cast<void*>(originals.warp),reinterpret_cast<void*>(originals.cursor),reinterpret_cast<void*>(originals.def),reinterpret_cast<void*>(originals.capture),reinterpret_cast<void*>(originals.release)};
     std::vector<void*> replacements={reinterpret_cast<void*>(&game_raw),reinterpret_cast<void*>(&game_clip),reinterpret_cast<void*>(&game_warp),reinterpret_cast<void*>(&game_cursor),reinterpret_cast<void*>(&game_default),reinterpret_cast<void*>(&game_capture),reinterpret_cast<void*>(&game_release)};
     std::bitset<14> found;std::vector<Import> pending;
+    auto downstream=originals;std::array<bool,3> chained{};
     for(unsigned d=0;d<128&&std::size_t(d+1)*sizeof(IMAGE_IMPORT_DESCRIPTOR)<=directory.Size;++d){
         IMAGE_IMPORT_DESCRIPTOR descriptor{};if(!image_copy(image,directory.VirtualAddress+d*sizeof descriptor,&descriptor,sizeof descriptor,limit))return false;
         if(!descriptor.Name)break;
@@ -218,19 +266,31 @@ bool initialize_imports(){
             if(name.u1.AddressOfData>UINT32_MAX||!image_copy(image,name.u1.AddressOfData+2,text.data(),text.size(),limit)||!std::memchr(text.data(),0,text.size()))return false;
             for(unsigned k=0;k<names.size();++k)if(!std::strcmp(text.data(),names[k])){
                 auto* pointer=reinterpret_cast<void*>(value.u1.Function);
-                if(pointer!=expected[k]&&pointer!=replacements[k])return false;
+                if(pointer!=expected[k]&&pointer!=replacements[k]) {
+                    if(k>=3||!known_input_provider(pointer)) {
+                        char detail[192];std::snprintf(detail,sizeof detail,"mod-menu.input-import-refused api=%s expected=%p actual=%p",names[k],expected[k],pointer);
+                        log_event(detail);return false;
+                    }
+                    chained[k]=true;
+                    if(k==0)downstream.raw=reinterpret_cast<Raw>(pointer);
+                    else if(k==1)downstream.clip=reinterpret_cast<Clip>(pointer);
+                    else downstream.warp=reinterpret_cast<Warp>(pointer);
+                }
                 if(pending.size()>=16)return false;
                 pending.push_back({reinterpret_cast<void**>(reinterpret_cast<std::uint8_t*>(image)+target),pointer,replacements[k]});found.set(k);
             }
         }
     }
     for(unsigned k=0;k<names.size();++k)if(!found[k])return false;
+    // Publish validated downstream targets before any game import can call us.
+    originals=downstream;chained_input=chained;
     for(const auto& entry:pending){if(entry.expected==entry.replacement)continue;
         DWORD protection=0;if(!VirtualProtect(entry.slot,sizeof(void*),PAGE_READWRITE,&protection))return false;
         const auto observed=InterlockedCompareExchangePointer(reinterpret_cast<PVOID volatile*>(entry.slot),entry.replacement,entry.expected);
         DWORD ignored=0;const bool restored=VirtualProtect(entry.slot,sizeof(void*),protection,&ignored)!=FALSE;
         if(observed!=entry.expected||!restored)return false;
     }
+    if(chained[0]||chained[1]||chained[2])log_event("mod-menu.input-provider ready=1 provider=kiln-ui-31.15 raw/clip/warp=preserved");
     return true;
 }
 void begin_cursor(Window& state){
@@ -425,7 +485,12 @@ bool mod_input_attach(HWND window,std::uint64_t* admission)noexcept {
             return true;
         }
         HMODULE pinned=nullptr;if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(&procedure),&pinned))return false;
-        static std::once_flag once;static bool imports_ready=false;std::call_once(once,[]{imports_ready=initialize_imports();});
+        static std::once_flag once;static bool imports_ready=false;std::call_once(once,[]{
+            const auto start=std::chrono::steady_clock::now();imports_ready=initialize_imports();
+            const auto us=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count();
+            char detail[160];std::snprintf(detail,sizeof detail,"mod-menu.input-init ready=%u validation-us=%lld chained=%u",imports_ready?1u:0u,
+                static_cast<long long>(us),unsigned(chained_input[0])+unsigned(chained_input[1])+unsigned(chained_input[2]));log_event(detail);
+        });
         if(!imports_ready){log_event("mod-menu.input-unavailable reason=game-imports");return false;}
         if(!close_message)close_message=RegisterWindowMessageW(L"EnshroudedVRM.CloseMenu.1");
         if(!close_message)return false;

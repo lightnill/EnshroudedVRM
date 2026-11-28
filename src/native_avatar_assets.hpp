@@ -27,6 +27,8 @@ private:
 // ownership guard. A cancelled pending job remains owned until completion.
 class NativeAvatarAssetStager {
 public:
+    NativeAvatarUploadState update_candidate(VkQueue,std::uint32_t family,std::uint64_t generation,
+        const std::shared_ptr<const vrm::Avatar>&,const std::shared_ptr<const NativeSkinAsset>& skin={})noexcept;
     NativeAvatarAssetStager(VkDevice,PFN_vkGetDeviceProcAddr,PFN_vkSetDeviceLoaderData,
         const VkPhysicalDeviceMemoryProperties&,std::uint32_t image_dimension_limit,
         std::shared_ptr<NativeSkinningGpu>,bool* quarantine,const VkPhysicalDeviceLimits& mtoon_limits={});

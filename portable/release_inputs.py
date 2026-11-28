@@ -5,14 +5,14 @@ import sys
 import zipfile
 
 
-ARCHIVE_SHA256 = "06545849134347cb3cef05e15d1723a96177a8000f6641970f892179d375b70e"
+ARCHIVE_SHA256 = "c5985d91e8dba208881e8cd7c2fcdfee9e4ad5dfbe6b2e12b80ba462d6905e5e"
 VOICE_SHA256 = "f20e7bcb50f1591e1c4fdf5fb16ceda876ec599c1731fd857779b977b4e585b7"
 
 
 def prepare(archive, output):
     with archive.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != ARCHIVE_SHA256:
-            raise ValueError("Supply the original EnshroudedVRM-0.6.1.zip release asset")
+            raise ValueError("Supply the exact reviewed EnshroudedVRM-0.6.2.zip player asset")
     with zipfile.ZipFile(archive) as package:
         avatars = [name for name in package.namelist() if name.startswith("EnshroudedVRM/Avatars/") and name.lower().endswith(".vrm")]
         if len(avatars) != 1:

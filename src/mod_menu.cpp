@@ -92,6 +92,7 @@ bool draw_mod_menu(ModSettings& settings,const ModMenuStatus& status,bool& expan
     const float wanted_height=(expanded?(settings.voice_source==VoiceInputSource::Microphone?812.f:716.f):372.f)+
         (status.avatar?(placement.appearance_expanded?650.f:240.f)+(!status.avatar->replacement_enabled?60.f:0.f):0.f)+
         (has_players?180.f:0.f)+
+        (status.avatar&&status.avatar->material_correction_count?100.f:0.f)+
         (status.report&&status.report->phase==DebugReportPhase::Preview?510.f:174.f);
     const float height=std::max(80.f,std::min(wanted_height,io.DisplaySize.y-24));
     if(!placement.initialized){placement.x=(io.DisplaySize.x-width)*.5f;placement.y=(io.DisplaySize.y-height)*.5f;placement.initialized=true;}
@@ -146,7 +147,7 @@ bool draw_mod_menu(ModSettings& settings,const ModMenuStatus& status,bool& expan
         if(layout)layout->report_folder=last_rect();
     }else if(phase==DebugReportPhase::Failed)ImGui::TextWrapped("Report could not be saved. Check free space and folder permissions, then retry.");
     else if(phase==DebugReportPhase::Cancelled)ImGui::TextUnformatted("Report cancelled.");
-    ImGui::SetWindowFontScale(.75f);ImGui::TextWrapped("Saves safe diagnostics and in-game map coordinates. No automatic upload. Screenshots may contain private information.");ImGui::SetWindowFontScale(1);
+    ImGui::SetWindowFontScale(.75f);ImGui::TextWrapped("Includes runtime and game logs. Review the ZIP for personal details before sharing privately. No automatic upload.");ImGui::SetWindowFontScale(1);
     ImGui::Separator();ImGui::Dummy({0,4});
     if(ImGui::InvisibleButton("voice-to-viseme",{inner,72},ImGuiButtonFlags_EnableNav)){settings.voice_enabled=!settings.voice_enabled;changed=true;}
     if(layout)layout->voice=last_rect();
@@ -274,6 +275,16 @@ bool draw_mod_menu(ModSettings& settings,const ModMenuStatus& status,bool& expan
         }
         ImGui::SetWindowFontScale(1);
         ImGui::EndDisabled();
+        if(avatar.material_correction_count){
+            ImGui::SetWindowFontScale(.8f);
+            ImGui::TextWrapped("Loaded model: %llu material value%s clamped to supported bounds.",static_cast<unsigned long long>(avatar.material_correction_count),avatar.material_correction_count==1?"":"s");
+            if(ImGui::CollapsingHeader("Material correction details",ImGuiTreeNodeFlags_NoAutoOpenOnLog)){
+                const auto count=avatar.material_corrections?std::min<std::uint64_t>(avatar.material_correction_count,avatar.material_corrections->size()):0;
+                for(std::size_t i=0;i<count;++i)ImGui::TextWrapped("%s",(*avatar.material_corrections)[i].c_str());
+                if(avatar.material_correction_count>count)ImGui::TextWrapped("%llu additional corrections omitted.",static_cast<unsigned long long>(avatar.material_correction_count-count));
+            }
+            ImGui::SetWindowFontScale(1);
+        }
         ImGui::BeginDisabled(!avatar.preferences_loaded);
         if(ImGui::Button("Forget all models"))emit(AvatarActionKind::ForgetAllModels);
         if(layout)layout->forget_models=last_rect();

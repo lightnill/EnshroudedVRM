@@ -1,3 +1,4 @@
+#include "avatar_load_diagnostics.hpp"
 #define VK_NO_PROTOTYPES
 #include "runtime_log.hpp"
 #include "debug_report_sources.hpp"
@@ -291,7 +292,7 @@ struct AvatarCpuModel {
             selection->candidate.connection!=identity.connection||identity.local||!identity.account))
             throw std::runtime_error("Remote world owner unavailable");
         const auto frame=bridge.read_player_frame(snapshot,selection.get());if(!frame){
-            if(failure_detail)*failure_detail=frame.diagnostic;
+            if(failure_detail)try{*failure_detail=frame.diagnostic;}catch(...){}
             if(trace&&pose_ambiguity_diagnostics<8&&!frame.diagnostic.empty()&&frame.error!="No catalog-compatible player parts in capture"){
                 // Diagnostic-only deduplication: repeated loading rejects must
                 // not consume all eight samples before gameplay begins.
@@ -771,8 +772,14 @@ bool AvatarRenderer::stage_candidate(const AvatarCandidatePtr& candidate,bool re
 }
 bool AvatarRenderer::commit_candidate(const AvatarCandidate& candidate,std::uint64_t epoch)noexcept {
     try{std::lock_guard<std::mutex> guard(impl->resource_mutex);
-        if(!impl->staged||impl->staged->generation!=candidate.generation||impl->staged->model!=candidate.model||
-            !impl->staged_gpu_ready||!impl->staged_model||!impl->staged_failure.empty()||!avatar_switch_pose_matches(impl->staged_publication,*candidate.model,epoch,GetTickCount64()))return false;
+        const auto waiting=[&](const char* reason){observe_avatar_loading(candidate.generation,AvatarLoadStage::Renderer,"waiting",reason);return false;};
+        if(!impl->staged)return waiting("staged-candidate-missing");
+        if(impl->staged->generation!=candidate.generation||impl->staged->model!=candidate.model)return waiting("staged-candidate-mismatch");
+        if(!impl->staged_gpu_ready)return waiting("gpu-upload-pending");
+        if(!impl->staged_model)return waiting("staged-model-missing");
+        if(!impl->staged_failure.empty())return waiting("staged-pose-failed");
+        const char* pose_failure=nullptr;
+        if(!avatar_switch_pose_matches(impl->staged_publication,*candidate.model,epoch,GetTickCount64(),&pose_failure))return waiting(pose_failure);
         auto publication=replace_native_publication_subject(impl->publication,impl->staged_publication);if(!publication)return false;
         impl->model.swap(impl->staged_model);impl->publication=std::move(publication);
         impl->staged.reset();impl->staged_model.reset();impl->staged_publication.reset();impl->staged_gpu_ready=false;impl->active=true;return true;
@@ -810,9 +817,14 @@ bool AvatarRenderer::commit_player_candidate(const AvatarCandidate& candidate,st
     try{std::lock_guard<std::mutex> guard(impl->resource_mutex);auto found=impl->players.find(candidate.subject);
         if(found==impl->players.end()||!candidate.model)return false;
         auto& state=found->second;
-        if(!state.staged||state.staged->subject!=candidate.subject||state.staged->generation!=candidate.generation||state.staged->model!=candidate.model||
-            !state.staged_gpu_ready||!state.staged_model||!state.staged_failure.empty()||
-            !avatar_switch_player_pose_matches(state.staged_publication,candidate.subject,candidate.generation,*candidate.model,epoch,GetTickCount64()))return false;
+        const auto waiting=[&](const char* reason){observe_avatar_loading(candidate.generation,AvatarLoadStage::Renderer,"waiting",reason);return false;};
+        if(!state.staged)return waiting("staged-candidate-missing");
+        if(state.staged->subject!=candidate.subject||state.staged->generation!=candidate.generation||state.staged->model!=candidate.model)return waiting("staged-candidate-mismatch");
+        if(!state.staged_gpu_ready)return waiting("gpu-upload-pending");
+        if(!state.staged_model)return waiting("staged-model-missing");
+        if(!state.staged_failure.empty())return waiting("staged-pose-failed");
+        const char* pose_failure=nullptr;
+        if(!avatar_switch_player_pose_matches(state.staged_publication,candidate.subject,candidate.generation,*candidate.model,epoch,GetTickCount64(),&pose_failure))return waiting(pose_failure);
         auto publication=replace_native_publication_subject(impl->publication,state.staged_publication);if(!publication)return false;
         state.model.swap(state.staged_model);impl->publication=std::move(publication);state.staged.reset();state.staged_model.reset();state.staged_publication.reset();state.staged_gpu_ready=false;impl->active=true;return true;
     }catch(...){return false;}
@@ -1042,11 +1054,13 @@ bool AvatarRenderer::before_present_players(VkQueue queue,const VkPresentInfoKHR
                     if(group&&!native_publication_subjects_valid(group))group.reset();
                     if(group){if(!root)root=std::move(group);else root->additional_views.push_back(std::move(group));}
                     if(impl->staged_gpu_ready&&impl->staged_model&&target_enabled("")){
+                        std::string staged_detail;
                         try{auto candidate=impl->staged_model->build_native_view(impl->pose_observer(),view,cohort_serial,capture_sequence,
-                            *impl->bridge,impl->current_mouth,impl->mouth_strength,impl->debug_offset,impl->timings,nullptr,&candidate_source_valid,owner_for(""),nullptr,
+                            *impl->bridge,impl->current_mouth,impl->mouth_strength,impl->debug_offset,impl->timings,nullptr,&candidate_source_valid,owner_for(""),&staged_detail,
                             "",identity_for(""),impl->staged?impl->staged->generation:0,appearance(*impl->staged_model));
+                            observe_avatar_loading(impl->staged?impl->staged->generation:0,AvatarLoadStage::Pose,"ready");
                             if(!staged_root)staged_root=std::move(candidate);else staged_root->additional_views.push_back(std::move(candidate));
-                        }catch(const std::exception& error){if(candidate_source_valid)impl->staged_failure=std::string("Model cannot use the current game pose: ")+error.what();}
+                        }catch(const std::exception& error){observe_avatar_loading(impl->staged?impl->staged->generation:0,AvatarLoadStage::PoseError,"pose-rejected",error.what(),candidate_source_valid,staged_detail);if(candidate_source_valid)impl->staged_failure=std::string("Model cannot use the current game pose: ")+error.what();}
                     }
                     for(auto& item:impl->players){auto& state=item.second;
                         if(!state.staged_gpu_ready||!state.staged_model||!state.staged||!target_enabled(item.first)||!owner_for(item.first))continue;
@@ -1056,7 +1070,7 @@ bool AvatarRenderer::before_present_players(VkQueue queue,const VkPresentInfoKHR
                             item.first,identity_for(item.first),state.staged->generation,appearance(*state.staged_model));
                             if(!state.staged_publication)state.staged_publication=std::move(candidate);
                             else {auto combined=std::make_shared<NativeAvatarPublication>(*state.staged_publication);combined->additional_views.push_back(std::move(candidate));state.staged_publication=std::move(combined);}
-                        }catch(const std::exception&){if(source_valid)state.staged_failure="Model cannot use the current game pose";}
+                        }catch(const std::exception& error){observe_avatar_loading(state.staged?state.staged->generation:0,AvatarLoadStage::PoseError,"pose-rejected",error.what(),source_valid);if(source_valid)state.staged_failure="Model cannot use the current game pose";}
                     }
                 }catch(const std::exception& error){pose_diagnostics.record(capture_facts,outcome.phase,error.what(),failure_detail.c_str());impl->report("View pose: "+std::string(error.what()));}
             }

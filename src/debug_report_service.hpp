@@ -6,7 +6,7 @@
 #include <string_view>
 namespace evrm {
 struct DebugReportOptions {
-    std::filesystem::path directory,game_directory,capture_shader;std::string mod_version,runtime_sha256,game_sha256,nonce;bool background=true;
+    std::filesystem::path directory,game_directory,capture_shader,runtime_log;std::string mod_version,runtime_sha256,game_sha256,nonce;bool background=true,include_logs=false;
     std::size_t write_limit=std::numeric_limits<std::size_t>::max();
     std::function<std::uint64_t()> clock;
     std::function<std::string()> utc;
@@ -30,6 +30,9 @@ public:
     bool preview_presented(std::uint64_t,std::string_view)noexcept;
     bool apply(const DebugReportAction&)noexcept;
     void pump()noexcept;
+#ifdef EVRM_DEBUG_REPORT_TESTING
+    std::size_t retained_log_bytes_for_testing()const;
+#endif
 private:
     struct Impl;std::unique_ptr<Impl> impl_;
 };

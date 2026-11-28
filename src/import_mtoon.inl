@@ -1,6 +1,6 @@
 // Factual contracts from pinned VRM schemas / MIT UniVRM MToon properties.
 // See docs/research/2026-11-05-mtoon-reference-provenance.md.
-std::shared_ptr<const MToonMaterial> parse_mtoon(const Json& doc,std::size_t index){
+std::shared_ptr<const MToonMaterial> parse_mtoon(const Json& doc,std::size_t index,MaterialRepairCollector* repairs=nullptr){
     const auto& material=doc.at("materials").at(index);
     const Json* extension=nullptr;const Json* legacy=nullptr;
     if(material.contains("extensions")&&material.at("extensions").contains("VRMC_materials_mtoon"))
@@ -18,9 +18,10 @@ std::shared_ptr<const MToonMaterial> parse_mtoon(const Json& doc,std::size_t ind
     if(!extension&&!legacy)return {};
     auto out=std::make_shared<MToonMaterial>();
     const auto mark=[&](MToonField key){out->authored.set(static_cast<std::size_t>(key));};
-    const auto numeric=[](const Json& value,double low=-1e12,double high=1e12){
-        require(value.is_number(),"Invalid MToon numeric type");const double n=value.get<double>();
-        require(std::isfinite(n)&&n>=low&&n<=high,"Invalid MToon numeric range");return static_cast<float>(n);
+    std::string prefix;
+    const auto numeric=[&](const Json& value,const std::string& property,double low=-1e12,double high=1e12){
+        require(value.is_number(),"Invalid MToon numeric type");
+        return material_number(doc,index,value,property,low,high,repairs,"Invalid MToon numeric range");
     };
     const auto integer=[&](const Json& value,int low,int high,bool strict){
         if(strict)require(value.is_number_integer()&&!value.is_boolean(),"Invalid MToon integer type");
@@ -28,12 +29,12 @@ std::shared_ptr<const MToonMaterial> parse_mtoon(const Json& doc,std::size_t ind
         require(std::isfinite(n)&&n>=low&&n<=high&&std::floor(n)==n,"MToon mode must be integral and in range");return static_cast<int>(n);
     };
     const auto scalar=[&](const Json& object,const char* name,float& destination,MToonField key,double low=-1e12,double high=1e12){
-        if(object.contains(name)){destination=numeric(object.at(name),low,high);mark(key);}
+        if(object.contains(name)){destination=numeric(object.at(name),prefix+name,low,high);mark(key);}
     };
     const auto color=[&](const Json& object,const char* name,auto& destination,MToonField key,std::size_t count,double upper){
         if(!object.contains(name))return;const auto& values=object.at(name);
         require(values.is_array()&&values.size()==count,"Invalid MToon colour shape");
-        for(std::size_t c=0;c<count;++c){const float n=numeric(values[c],0,upper);if(c<destination.size())destination[c]=n;}mark(key);
+        for(std::size_t c=0;c<count;++c){const float n=numeric(values[c],prefix+name+'['+std::to_string(c)+']',0,upper);if(c<destination.size())destination[c]=n;}mark(key);
     };
     const auto tex=[&](const Json& object,const char* name,MToonTextureSlot slot,bool old){
         if(!object.contains(name))return;const auto i=static_cast<std::size_t>(slot);out->texture_authored.set(i);
@@ -45,13 +46,13 @@ std::shared_ptr<const MToonMaterial> parse_mtoon(const Json& doc,std::size_t ind
     };
     if(material.contains("pbrMetallicRoughness")){
         const auto& pbr=material.at("pbrMetallicRoughness");require(pbr.is_object(),"Invalid MToon base material");
-        color(pbr,"baseColorFactor",out->base_color,MToonField::BaseColor,4,1);
+        prefix="pbrMetallicRoughness.";color(pbr,"baseColorFactor",out->base_color,MToonField::BaseColor,4,1);
         tex(pbr,"baseColorTexture",MToonTextureSlot::Base,false);
     }
-    color(material,"emissiveFactor",out->emission_color,MToonField::EmissionColor,3,1e12);
+    prefix.clear();color(material,"emissiveFactor",out->emission_color,MToonField::EmissionColor,3,1e12);
     tex(material,"emissiveTexture",MToonTextureSlot::Emission,false);
     tex(material,"normalTexture",MToonTextureSlot::Normal,false);
-    if(material.contains("normalTexture"))scalar(material.at("normalTexture"),"scale",out->normal_scale,MToonField::NormalScale);
+    if(material.contains("normalTexture")){prefix="normalTexture.";scalar(material.at("normalTexture"),"scale",out->normal_scale,MToonField::NormalScale);prefix.clear();}
     scalar(material,"alphaCutoff",out->alpha_cutoff,MToonField::AlphaCutoff,0,1);
     if(material.contains("alphaMode")){
         require(material.at("alphaMode").is_string(),"Invalid MToon alpha mode");const auto mode=material.at("alphaMode").get<std::string>();
@@ -63,6 +64,7 @@ std::shared_ptr<const MToonMaterial> parse_mtoon(const Json& doc,std::size_t ind
         out->cull_mode=material.at("doubleSided").get<bool>()?MToonCullMode::None:MToonCullMode::Back;mark(MToonField::CullMode);
     }
     if(extension){
+        prefix="VRMC_materials_mtoon.";
         const auto& e=*extension;require(e.is_object()&&e.at("specVersion")=="1.0","Unsupported MToon source version");
         color(e,"shadeColorFactor",out->shade_color,MToonField::ShadeColor,3,1);
         color(e,"matcapFactor",out->matcap_color,MToonField::MatcapColor,3,1);
@@ -83,7 +85,7 @@ std::shared_ptr<const MToonMaterial> parse_mtoon(const Json& doc,std::size_t ind
             {"shadeMultiplyTexture",MToonTextureSlot::Shade},{"matcapTexture",MToonTextureSlot::Matcap},
             {"rimMultiplyTexture",MToonTextureSlot::Rim},{"outlineWidthMultiplyTexture",MToonTextureSlot::OutlineWidth},
             {"uvAnimationMaskTexture",MToonTextureSlot::UvAnimationMask},{"shadingShiftTexture",MToonTextureSlot::ShadingShift}}})tex(e,entry.first,entry.second,false);
-        if(e.contains("shadingShiftTexture"))scalar(e.at("shadingShiftTexture"),"scale",out->shade_shift_texture_scale,MToonField::ShiftTextureScale);
+        if(e.contains("shadingShiftTexture")){prefix="VRMC_materials_mtoon.shadingShiftTexture.";scalar(e.at("shadingShiftTexture"),"scale",out->shade_shift_texture_scale,MToonField::ShiftTextureScale);}
         if(e.contains("outlineWidthMode")){
             require(e.at("outlineWidthMode").is_string(),"Invalid MToon outline mode type");const auto mode=e.at("outlineWidthMode").get<std::string>();
             require(mode=="none"||mode=="worldCoordinates"||mode=="screenCoordinates","Invalid MToon outline mode");
@@ -100,12 +102,12 @@ std::shared_ptr<const MToonMaterial> parse_mtoon(const Json& doc,std::size_t ind
         out->version=MToonVersion::Vrm0;out->shade_color={.97f,.81f,.86f};out->rim_lighting_mix=0;out->rim_power=1;out->outline_width=.5f;
         const auto& e=*legacy;const auto floats=e.value("floatProperties",Json::object()),vectors=e.value("vectorProperties",Json::object()),textures=e.value("textureProperties",Json::object());
         require(floats.is_object()&&vectors.is_object()&&textures.is_object(),"Invalid legacy MToon property maps");
-        color(vectors,"_Color",out->base_color,MToonField::BaseColor,4,1e12);
+        prefix="VRM.vectorProperties.";color(vectors,"_Color",out->base_color,MToonField::BaseColor,4,1e12);
         color(vectors,"_ShadeColor",out->shade_color,MToonField::ShadeColor,4,1e12);
         color(vectors,"_EmissionColor",out->emission_color,MToonField::EmissionColor,4,1e12);
         color(vectors,"_RimColor",out->rim_color,MToonField::RimColor,4,1e12);
         color(vectors,"_OutlineColor",out->outline_color,MToonField::OutlineColor,4,1e12);
-        scalar(floats,"_ShadeShift",out->shade_shift,MToonField::ShadeShift,-1,1);
+        prefix="VRM.floatProperties.";scalar(floats,"_ShadeShift",out->shade_shift,MToonField::ShadeShift,-1,1);
         scalar(floats,"_ShadeToony",out->shade_toony,MToonField::ShadeToony,0,1);
         scalar(floats,"_ReceiveShadowRate",out->receive_shadow,MToonField::ReceiveShadow,0,1);
         scalar(floats,"_ShadingGradeRate",out->shading_grade,MToonField::ShadingGrade,0,1);
@@ -143,8 +145,8 @@ std::shared_ptr<const MToonMaterial> parse_mtoon(const Json& doc,std::size_t ind
         SurfaceTexture main;
         if(vectors.contains("_MainTex")){
             const auto& v=vectors.at("_MainTex");require(v.is_array()&&v.size()==4,"Invalid legacy MToon main UV transform");
-            main.offset={numeric(v[0]),numeric(v[1])};main.scale={numeric(v[2]),numeric(v[3])};
-            main.offset[1]=numeric(Json(1.-double(main.offset[1])-double(main.scale[1])));mark(MToonField::MainTransform);
+            main.offset={numeric(v[0],"VRM.vectorProperties._MainTex[0]"),numeric(v[1],"VRM.vectorProperties._MainTex[1]")};main.scale={numeric(v[2],"VRM.vectorProperties._MainTex[2]"),numeric(v[3],"VRM.vectorProperties._MainTex[3]")};
+            main.offset[1]=numeric(Json(1.-double(main.offset[1])-double(main.scale[1])),"VRM.vectorProperties._MainTex.convertedOffsetY");mark(MToonField::MainTransform);
         }
         for(std::size_t i=0;i<out->textures.size();++i)if(i!=static_cast<std::size_t>(MToonTextureSlot::Matcap)){
             out->textures[i].offset=main.offset;out->textures[i].scale=main.scale;out->textures[i].rotation=0;out->textures[i].texcoord=0;

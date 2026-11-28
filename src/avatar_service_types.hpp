@@ -11,6 +11,8 @@ struct AvatarMenuSnapshot {
     std::uint64_t revision=0;
     std::string name,path,fingerprint,error;
     std::uint64_t decoded_texture_bytes=0,retained_cpu_buffer_bytes=0;
+    std::uint64_t material_correction_count=0;
+    std::shared_ptr<const std::vector<std::string>> material_corrections;
     std::shared_ptr<const std::vector<AvatarChoice>> choices;
     std::shared_ptr<const std::vector<std::string>> materials;
     std::shared_ptr<const std::vector<MToonMenuMaterial>> mtoon_materials;

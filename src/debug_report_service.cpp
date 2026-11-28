@@ -3,6 +3,7 @@
 #include "debug_report_policy.hpp"
 #include "debug_report_archive.hpp"
 #include "debug_report_log.hpp"
+#include "avatar_load_diagnostics.hpp"
 #include "native_preview_trace.hpp"
 #include "standalone_files.hpp"
 #include "sha256.hpp"
@@ -36,13 +37,14 @@ bool handle_path(HANDLE file,const std::filesystem::path& expected,bool director
         !(metadata.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)&&bool(metadata.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)==directory&&(directory||metadata.nNumberOfLinks==1)&&
         size-prefix==wanted&&CompareStringOrdinal(actual.data()+prefix,int(size-prefix),full.data(),int(wanted),TRUE)==CSTR_EQUAL;
 }
-std::string read_known_file(const std::filesystem::path& path,std::size_t limit,bool tail){
+std::string read_known_file(const std::filesystem::path& path,std::size_t limit,bool tail,bool* truncated=nullptr){
     if(!detail::local_standalone_path(path))throw DebugReportCode::Permission;
     const auto file=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
     if(file==INVALID_HANDLE_VALUE)throw DebugReportCode::Unavailable;
     struct Close {HANDLE file;~Close(){CloseHandle(file);}} close{file};
     if(!handle_path(file,path,false))throw DebugReportCode::Permission;
     LARGE_INTEGER size{};if(!GetFileSizeEx(file,&size)||size.QuadPart<0)throw DebugReportCode::Unavailable;
+    if(truncated)*truncated=std::uint64_t(size.QuadPart)>limit;
     if(!tail&&std::uint64_t(size.QuadPart)>limit)throw DebugReportCode::Limit;
     const auto count=std::min<std::uint64_t>(std::uint64_t(size.QuadPart),limit);LARGE_INTEGER start{};start.QuadPart=tail?size.QuadPart-static_cast<LONGLONG>(count):0;
     if(!SetFilePointerEx(file,start,nullptr,FILE_BEGIN))throw DebugReportCode::Unavailable;
@@ -81,6 +83,7 @@ struct DebugReportService::Impl {
     std::atomic<std::uint64_t> capture_source{0},retired_source{0},queued_image_failure{0};std::atomic<bool> wants_image{false};bool image_partial_added=false;
     std::uint64_t requested=0;bool initialized=false,sources_done=false,capture_requested=false,image_failed=false,preview_shown=false,selected=false,open_pending=false;
     DebugReportCode code=DebugReportCode::None;DebugReportData data;std::shared_ptr<const std::vector<std::uint32_t>> program;std::shared_ptr<const DebugReportImage> pixels,preview;std::vector<std::uint8_t> png;std::string image_id,filename;
+    DebugReportContents attached_logs;nlohmann::json log_attachments=nlohmann::json::array();
     explicit Impl(DebugReportOptions value):options(std::move(value)){published=std::make_shared<const DebugReportStatus>();}
     std::uint64_t now()const{return options.clock?options.clock():GetTickCount64();}
     bool capture_valid()const noexcept{const auto source=capture_source.load();return (!source||retired_source.load()!=source)&&(queued_image_failure.load()>>8)!=job.load();}
@@ -92,12 +95,20 @@ struct DebugReportService::Impl {
         if(value->phase==DebugReportPhase::Preview){value->image_id=image_id;value->preview=preview;value->preview_presented=preview_shown;}
         std::atomic_store_explicit(&published,std::shared_ptr<const DebugReportStatus>(std::move(value)),std::memory_order_release);
     }catch(...) {}}
+    void release_logs()noexcept{DebugReportContents{}.swap(attached_logs);log_attachments.clear();}
     void release_image()noexcept{pixels.reset();preview.reset();program.reset();std::vector<std::uint8_t>{}.swap(png);image_id.clear();capture_requested=false;preview_shown=false;}
 };
 DebugReportService::DebugReportService(DebugReportOptions options):impl_(std::make_unique<Impl>(std::move(options))){
     if(impl_->options.background)impl_->worker=std::thread([this]{SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);while(!impl_->stopping.load()){pump();std::unique_lock<std::mutex> lock(impl_->wake_mutex);impl_->wake.wait_for(lock,std::chrono::milliseconds(50));}});
 }
 DebugReportService::~DebugReportService(){impl_->stopping.store(true);impl_->wake.notify_all();if(impl_->worker.joinable())impl_->worker.join();debug_report_cancel_sources(impl_->job.load());}
+#ifdef EVRM_DEBUG_REPORT_TESTING
+std::size_t DebugReportService::retained_log_bytes_for_testing()const {
+    std::lock_guard<std::mutex> guard(impl_->pumping);std::size_t bytes=0;
+    for(const auto& file:impl_->attached_logs)bytes+=file.bytes.size();
+    return bytes;
+}
+#endif
 std::shared_ptr<const DebugReportStatus> DebugReportService::status()const noexcept{return std::atomic_load_explicit(&impl_->published,std::memory_order_acquire);}
 std::uint64_t DebugReportService::request(bool image)noexcept{try{
     std::unique_lock<std::mutex> runner(impl_->pumping,std::try_to_lock);if(!runner.owns_lock())return active(impl_->phase.load())?impl_->job.load():0;
@@ -106,7 +117,7 @@ std::uint64_t DebugReportService::request(bool image)noexcept{try{
     if(impl_->job.load()>=(UINT64_MAX>>8))return 0;
     impl_->requested=impl_->now();impl_->job.fetch_add(1);impl_->initialized=impl_->sources_done=false;impl_->wants_image=impl_->capture_requested=image;impl_->image_failed=impl_->selected=false;
     impl_->capture_source.store(0);impl_->retired_source.store(0);impl_->queued_image_failure.store(0);impl_->image_partial_added=false;
-    impl_->code=DebugReportCode::None;impl_->data={};impl_->release_image();impl_->capture_requested=image;impl_->open_pending=false;impl_->filename.clear();impl_->phase.store(DebugReportPhase::Collecting);impl_->publish();impl_->wake.notify_one();return impl_->job.load();
+    impl_->code=DebugReportCode::None;impl_->data={};impl_->attached_logs.clear();impl_->log_attachments=nlohmann::json::array();impl_->release_image();impl_->capture_requested=image;impl_->open_pending=false;impl_->filename.clear();impl_->phase.store(DebugReportPhase::Collecting);impl_->publish();impl_->wake.notify_one();return impl_->job.load();
 }catch(...){return 0;}}
 bool DebugReportService::capture_started(std::uint64_t job,std::uint64_t source)noexcept{try{std::unique_lock<std::mutex> lock(impl_->changes,std::try_to_lock);
     if(!lock.owns_lock()||impl_->job.load()!=job||!impl_->capture_requested||!impl_->wants_image||(impl_->phase.load()!=DebugReportPhase::Collecting&&impl_->phase.load()!=DebugReportPhase::AwaitingPixels))return false;
@@ -149,7 +160,7 @@ void DebugReportService::pump()noexcept{
         if(open&&detail::local_standalone_path(state.options.directory)){if(state.options.open_folder)state.options.open_folder(state.options.directory);else ShellExecuteW(nullptr,L"open",state.options.directory.c_str(),nullptr,nullptr,SW_SHOWNORMAL);}
         const auto image_failure=state.queued_image_failure.exchange(0);if((image_failure>>8)==job&&job){std::lock_guard<std::mutex> lock(state.changes);state.image_failed=true;state.capture_requested=false;state.selected=false;state.code=static_cast<DebugReportCode>(image_failure&255);
             if(state.phase.load()==DebugReportPhase::Preview)state.phase.store(DebugReportPhase::Writing);}
-        auto phase=state.phase.load();if(!job||phase==DebugReportPhase::Idle||terminal(phase)){if(phase==DebugReportPhase::Cancelled){debug_report_cancel_sources(job);std::lock_guard<std::mutex> lock(state.changes);state.release_image();state.data={};state.publish();}
+        auto phase=state.phase.load();if(!job||phase==DebugReportPhase::Idle||terminal(phase)){if(phase==DebugReportPhase::Cancelled){debug_report_cancel_sources(job);std::lock_guard<std::mutex> lock(state.changes);state.release_image();state.release_logs();state.data={};state.publish();}
             else if(terminal(phase)&&status()->phase!=phase){std::lock_guard<std::mutex> lock(state.changes);state.publish();}
             return;}
         if(!state.capture_valid()){std::lock_guard<std::mutex> lock(state.changes);state.image_failed=true;state.capture_requested=false;state.selected=false;state.code=state.invalid_image_code();
@@ -173,6 +184,19 @@ void DebugReportService::pump()noexcept{
                     try{engine=read_known_file(state.options.game_directory/L"enshrouded.log",2*1024*1024,true);}catch(...){state.data.partial.push_back({DebugReportCode::Unavailable,DebugReportSource::EngineLog});}
                 }}catch(...){state.data.partial.push_back({DebugReportCode::Unavailable,DebugReportSource::FileProvider});}
             state.data.graphics_source_json=debug_report_graphics_json(state.data.graphics_source_json);
+            if(state.options.include_logs){
+                const auto attach=[&](const std::filesystem::path& path,const char* name,DebugReportSource source){
+                    constexpr std::size_t limit=16u*1024*1024;bool truncated=false;
+                    try{
+                        const auto bytes=read_known_file(path,limit,true,&truncated);
+                        state.attached_logs.push_back({name,{bytes.begin(),bytes.end()}});
+                        state.log_attachments.push_back({{"name",name},{"status","included"},{"bytes",bytes.size()},{"truncated",truncated},{"tail_limit_bytes",limit}});
+                    }catch(...){state.data.partial.push_back({DebugReportCode::Unavailable,source});
+                        state.log_attachments.push_back({{"name",name},{"status","unavailable"}});}
+                };
+                attach(state.options.runtime_log,"runtime.log",DebugReportSource::RuntimeLog);
+                attach(state.options.game_directory/L"enshrouded.log","enshrouded.log",DebugReportSource::EngineLog);
+            }
             state.data.diagnostics=debug_report_recent_log(state.requested)+debug_report_engine_events(engine)+native_preview_trace_report(state.requested)+native_preview_handoff_history().report(state.requested);
             const auto omissions=debug_report_log_omissions();state.data.diagnostics_contention_drops=omissions[0];state.data.diagnostics_overwritten=omissions[1];
         }
@@ -209,6 +233,14 @@ void DebugReportService::pump()noexcept{
         bool selected=false;{std::lock_guard<std::mutex> lock(state.changes);if(!state.capture_valid()){state.image_failed=true;state.selected=false;state.code=DebugReportCode::Stale;}
             if(state.image_failed&&!state.image_partial_added){state.data.partial.push_back({state.code,DebugReportSource::Screenshot});state.image_partial_added=true;}selected=state.selected;}
         auto files=make_debug_report_contents(state.data);
+        const auto loading=avatar_loading_report();files.push_back({"avatar-loading.log",{loading.begin(),loading.end()}});
+        if(state.options.include_logs){
+            files.insert(files.end(),state.attached_logs.begin(),state.attached_logs.end());
+            for(auto& file:files)if(file.name=="report.json"){
+                auto value=nlohmann::json::parse(file.bytes);value["log_attachments"]=state.log_attachments;
+                const auto text=value.dump(2)+'\n';file.bytes.assign(text.begin(),text.end());
+            }
+        }
         {std::lock_guard<std::mutex> lock(state.changes);if(selected){files.push_back({"screenshot.png",state.png});
             for(auto& file:files)if(file.name=="report.json"){auto value=nlohmann::json::parse(file.bytes);value["screenshot_included"]=true;const auto text=value.dump(2)+'\n';file.bytes.assign(text.begin(),text.end());}}}
         auto tag=state.options.nonce.empty()?nonce():state.options.nonce;if(!hex_tag(tag))throw DebugReportCode::Invalid;
@@ -223,11 +255,11 @@ void DebugReportService::pump()noexcept{
         auto expected=DebugReportPhase::Writing;if(!state.phase.compare_exchange_strong(expected,DebugReportPhase::Finalizing))return;
         if(selected&&!state.capture_valid()){state.phase.store(DebugReportPhase::Writing);continue;}
         if(!output.commit())throw DebugReportCode::Disk;
-        {std::lock_guard<std::mutex> lock(state.changes);state.phase.store(state.data.partial.empty()?DebugReportPhase::Complete:DebugReportPhase::Partial);state.release_image();state.data={};state.publish();}
+        {std::lock_guard<std::mutex> lock(state.changes);state.phase.store(state.data.partial.empty()?DebugReportPhase::Complete:DebugReportPhase::Partial);state.release_image();state.release_logs();state.data={};state.publish();}
         return;}
         throw DebugReportCode::Stale;
-    }catch(DebugReportCode code){std::lock_guard<std::mutex> lock(state.changes);if(state.phase.load()!=DebugReportPhase::Cancelled){state.code=code;state.phase.store(DebugReportPhase::Failed);}state.filename.clear();state.release_image();state.data={};state.publish();debug_report_cancel_sources(job);}
-    catch(...){std::lock_guard<std::mutex> lock(state.changes);if(state.phase.load()!=DebugReportPhase::Cancelled){state.code=DebugReportCode::Unavailable;state.phase.store(DebugReportPhase::Failed);}state.filename.clear();state.release_image();state.data={};state.publish();debug_report_cancel_sources(job);}
+    }catch(DebugReportCode code){std::lock_guard<std::mutex> lock(state.changes);if(state.phase.load()!=DebugReportPhase::Cancelled){state.code=code;state.phase.store(DebugReportPhase::Failed);}state.filename.clear();state.release_image();state.release_logs();state.data={};state.publish();debug_report_cancel_sources(job);}
+    catch(...){std::lock_guard<std::mutex> lock(state.changes);if(state.phase.load()!=DebugReportPhase::Cancelled){state.code=DebugReportCode::Unavailable;state.phase.store(DebugReportPhase::Failed);}state.filename.clear();state.release_image();state.release_logs();state.data={};state.publish();debug_report_cancel_sources(job);}
 }
 namespace {
 std::atomic<DebugReportService*> global{nullptr};std::mutex global_mutex;
@@ -237,6 +269,7 @@ DebugReportService* global_service(bool create)noexcept{
     if(create)try{std::lock_guard<std::mutex> lock(global_mutex);if(auto* service=global.load())return service;
         const auto& context=runtime_startup_context();if(!context.ready()||!context.state_writable)return nullptr;
         DebugReportOptions options;options.directory=context.state_directory/L"Reports";options.game_directory=context.game_directory;options.mod_version=context.version;options.runtime_sha256=context.runtime_sha256;
+        options.runtime_log=context.log_path;options.include_logs=true;
         options.capture_shader=context.runtime_directory/L"shaders"/L"debug_report_capture.comp.spv";
         const char hex[]="0123456789abcdef";for(auto byte:context.owner.sha256){options.game_sha256+=hex[byte>>4];options.game_sha256+=hex[byte&15];}
         auto* service=new DebugReportService(std::move(options));global.store(service,std::memory_order_release);return service;

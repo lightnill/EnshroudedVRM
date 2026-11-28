@@ -1,24 +1,32 @@
-# EnshroudedVRM 0.6.1
+# EnshroudedVRM 0.6.2
 
-For Enshrouded on Windows x64, Steam build **26430625**. Download **EnshroudedVRM-0.6.1.zip** under Assets for manual or Vortex installation.
+## New in 0.6.2
 
-### Fixed in 0.6.1
+- Finite continuous material values outside supported ranges are clamped during import. Original VRM files and fingerprints are preserved.
+- F8 shows a persistent correction summary with expandable material/property details. Debug reports retain up to 32 details and the total correction count even after log history rolls over.
+- Invalid structure, references, value types, array shapes, discrete modes, and nonfinite values remain import errors. A repaired value does not establish that the rest of a model is valid.
+- Corrected VRM material catalog entries and added loading history plus bounded runtime/game log tails to F8 reports.
+- Added early bootstrap chaining for the reviewed Kiln 0.2.0-dev.31.15 input provider through a root EnshroudedVRM.dll alias. See README.md for exact installation and limits.
 
-- The optional `dinput8.chainload.dll` now starts independently of the game version, Steam build ID or executable hash. The avatar renderer still checks for the supported game build.
-- VRM 0.x ribbons can recover their authored motion when an invisible helper chain has one matching chain driving the visible mesh. Ambiguous chains keep their authored setup.
+Avatar replacement supports Enshrouded for Windows x64 on Steam build 26430625.
 
-### Also included for players updating from 0.5.0
+## Fixed in 0.6.1
 
-- MToon is the default for new profiles at the title screen and in the world. Black outlines are optional, and individual materials can use the model’s outline colour. Saved profiles carry over.
-- Avatar fallback and recovery run per player. The renderer reuses GPU resources, and pose decoding starts earlier in the frame.
-- **Forget all models** clears the F8 dropdown and preserves loaded avatars, settings and assignments. F8 includes a title-screen flicker fix, and its debug reports identify the running package and runtime.
+- The optional dinput8.chainload.dll starts once after DLL initialization, independently of the game version, Steam build ID or executable hash. Windows supplies input until the companion is ready.
+- For VRM 0.x ribbons authored on invisible helper bones, the importer recovers the motion when a single matching sibling chain drives the visible mesh. Ambiguous matches keep their authored setup.
 
-### Performance
+## Included from 0.6.0
 
-The mod uses CPU time on the game’s main render thread even with avatar replacement turned off, so FPS can be lower than in the unmodded game. Displaying an avatar can lower it further. If your frame rate fluctuates and your PC can sustain 30 FPS but struggles to hold 60, try a **30 FPS cap** for steadier motion. If you already hold a higher frame rate consistently, keep that target.
+- New avatars use MToon in the world and at the title. MToon + Outline uses black edges by default and offers the model colour per material.
+- Saved Auto profiles carry over. Enhanced appears as Extended Fast Gloss, Matte as Extended Fast Matte, and Fast as Minimal. Existing material overrides carry over with their model.
+- Forget all models clears the F8 dropdown. Browse adds a model back. Loaded avatars, saved appearance settings and player assignments are preserved.
+- Each player's replacement can recover independently. The renderer reuses resources and enables the early pose decoder by default. Low-light shadow and highlight appearance can still vary by model.
+- F8 reports identify the running package and runtime. The menu has presentation and fallback fixes for different display configurations.
 
-**Upgrade.** Back up your VRMs and `%LOCALAPPDATA%\EnshroudedVRM\State`, close Enshrouded, and update the complete package. Preserve any existing `dinput8.chainload.dll`. You can keep your game saves and shader caches. Restore your 0.5.0 settings backup before rolling back to that version.
+## Upgrading from 0.5.0, 0.6.0 or 0.6.1
 
-**Known issues.** Running Enshrouded as administrator and playing with HDR enabled are both unsupported in 0.6.1. Launch the game normally and use SDR (HDR off).
+1. Close the game. Back up personal VRMs and %LOCALAPPDATA%\EnshroudedVRM\State, including player-model-assignments.json. Keep that backup if you might roll back. After 0.6.x writes avatar settings, restore the 0.5.0 backup before starting 0.5.0 again. The older version cannot read the new format and can overwrite your profiles.
+2. For a manual install, extract the whole player ZIP beside enshrouded.exe and overwrite the package files. Keep personal models and any existing dinput8.chainload.dll. Replace the supplied dinput8.dll as part of this update. For Vortex, switch the enabled package to 0.6.2 and deploy with the game closed.
+3. Start through Steam and open F8. A model with a saved preset retains it. A model without a saved preset uses MToon. If the mod fails to load, first check the game build and re-extract the complete ZIP. Leave saves, settings and shader caches in place.
 
-Frame generation is unsupported in 0.6.1. With RTX Encore enabled, avatar replacement can fail and the game can crash on exit. MToon highlights and low-light shadows still vary by model. Lip sync is local-player only.
+For voice options, installation and debug reports see README.md and MOD-SETTINGS.txt. The sample avatar and third-party components retain their original licences.

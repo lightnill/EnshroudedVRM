@@ -186,7 +186,10 @@ void deferred_chain() noexcept {
     }
 }
 DWORD WINAPI start_chain(void*) noexcept {
-    deferred_chain();
+    // A renamed bootstrap is a guest of the upstream loader. Report its own
+    // activation, but never start that loader's optional input companion again.
+    if(chain_path[0])deferred_chain();
+    else status("chain_not_owner",ERROR_SUCCESS);
     // A provider whose entry point has run may still call the proxy later.
     if(!chain_module)close_locks(admission_locks,admission_count);
     return 0;
@@ -202,14 +205,20 @@ void input_startup_attach(HMODULE own,const wchar_t* module,DWORD module_length,
     const std::wstring_view module_text(module,module_length),exe_text(executable,executable_length);
     const auto root=view::rfind(module_text,L'\\'),exe_root=view::rfind(exe_text,L'\\');
     constexpr auto suffix=view::literal(L"\\dinput8.chainload.dll");
+    const bool owns_input=root!=module_text.npos &&
+        equal({module+root+1,module_length-root-1},view::literal(L"dinput8.dll"));
+    const bool chained_alias=root!=module_text.npos &&
+        equal({module+root+1,module_length-root-1},view::literal(L"EnshroudedVRM.dll"));
     if(root==module_text.npos||exe_root!=root||root+suffix.size()>=32768||
        !local_path(module_text)||!local_path(exe_text)||
        !equal({module,root},{executable,root})||
-       !equal({module+root+1,module_length-root-1},view::literal(L"dinput8.dll"))||
+       (!owns_input&&!chained_alias)||
        !equal({executable+root+1,executable_length-root-1},view::literal(L"enshrouded.exe")))return;
-    for(std::size_t i=0;i<root;++i)chain_path[i]=module[i];
-    for(std::size_t i=0;i<suffix.size();++i)chain_path[root+i]=suffix[i];
-    chain_path[root+suffix.size()]=0;
+    if(owns_input) {
+        for(std::size_t i=0;i<root;++i)chain_path[i]=module[i];
+        for(std::size_t i=0;i<suffix.size();++i)chain_path[root+i]=suffix[i];
+        chain_path[root+suffix.size()]=0;
+    }
     for(DWORD i=0;i<=module_length;++i)bootstrap_path[i]=module[i];
 
     // The provider and its forwarding addresses have process lifetime. Keep the

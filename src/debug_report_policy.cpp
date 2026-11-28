@@ -10,7 +10,7 @@ const char* preset_name(unsigned value)noexcept{switch(value){case 1:return "ext
 bool version(std::string_view value){if(value=="standalone-dev")return true;if(value.empty()||value.size()>64||value.front()<'0'||value.front()>'9')return false;for(auto c:value)if(!((c>='0'&&c<='9')||(c>='a'&&c<='z')||(c>='A'&&c<='Z')||c=='.'||c=='-'||c=='+'))return false;return true;}
 const char* issue_source(DebugReportSource source)noexcept {
     switch(source){case DebugReportSource::Clock:return "clock";case DebugReportSource::System:return "system";
-        case DebugReportSource::GraphicsSettings:return "saved-graphics-settings";case DebugReportSource::EngineLog:return "engine-log";
+        case DebugReportSource::GraphicsSettings:return "saved-graphics-settings";case DebugReportSource::EngineLog:return "engine-log";case DebugReportSource::RuntimeLog:return "runtime-log";
         case DebugReportSource::FileProvider:return "file-provider";case DebugReportSource::SceneFrames:return "scene-frames";
         case DebugReportSource::Screenshot:return "screenshot";default:return "unknown";}
 }
@@ -113,6 +113,12 @@ DebugReportContents make_debug_report_contents(const DebugReportData& input){
         {"meshes",bounded(model.meshes)},{"vertices",bounded(model.vertices)},{"indices",bounded(model.indices)},{"materials",bounded(model.materials)},
         {"joints",bounded(model.joints)},{"morph_count_available",model.morphs_known},{"textures",bounded(model.textures)},{"texture_bytes",bounded(model.texture_bytes)},{"mouth_shape_mask",model.mouth_shapes&31u}};
     if(model.available&&model.morphs_known)active["morphs"]=bounded(model.morphs);
+    if(model.available){
+        Json corrections={{"count",model.material_correction_count},{"details",Json::array()}};
+        auto& details=corrections["details"];
+        for(const auto& detail:model.material_corrections){if(details.size()==32||details.size()>=model.material_correction_count)break;details.push_back(detail);}
+        corrections["omitted"]=model.material_correction_count-details.size();active["material_corrections"]=std::move(corrections);
+    }
     add(files,"model.json",active);
     const auto& scene=input.scene;const auto& point=scene.location;
     bool position=point.available&&point.local_world_player&&point.sample_ms<=input.collected_ms&&input.collected_ms-point.sample_ms<=250;
@@ -135,11 +141,13 @@ DebugReportContents make_debug_report_contents(const DebugReportData& input){
         if(end==std::string::npos)break;
         offset=end+1;}
     text(files,"diagnostics.log",logs);
-    text(files,"README.txt","EnshroudedVRM local debug report\n\nOnly approved diagnostic fields are included; unknown text and identifiers are omitted.\n"
+    text(files,"README.txt","EnshroudedVRM local debug report\n\nThe JSON files contain approved diagnostic fields; unknown text and identifiers are omitted from those fields.\n"
         "Map coordinates refer only to the character inside Enshrouded. No real-world location is queried.\n"
         "Terrain information describes observed rendering, not a dump of blocks, a save or a world map. Missing data is marked unavailable.\n"
         "Application-present intervals and CPU submission timings are not GPU times or measured displayed FPS.\n"
-        "No audio, avatar assets, personal paths, account/server details or automatic uploads.\n"
+        "Structured diagnostics omit audio, avatar assets, personal paths and account/server details. No automatic uploads.\n"
+        "Material correction details include authored material names and corrected property values; review them before sharing.\n"
+        "Reports include runtime.log, enshrouded.log and avatar-loading.log when available. Raw logs may contain personal paths, player names and server details. Review the ZIP and share it privately. report.json describes missing logs and truncated tails.\n"
         "Screenshots require explicit preview/inclusion and are not automatically redacted; inspect all included images before manually sharing.\n");
     return files;
 }

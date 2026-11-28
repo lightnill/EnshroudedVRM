@@ -1,3 +1,4 @@
+#include "avatar_load_diagnostics.hpp"
 #include "native_avatar_assets.hpp"
 #include <algorithm>
 #include <cstring>
@@ -140,7 +141,7 @@ VkDescriptorImageInfo NativeAvatarGpuAssets::surface_material(std::size_t index,
 }
 struct NativeAvatarAssetStager::Impl {
     struct Job {
-        std::shared_ptr<AssetContext> c;std::uint64_t generation=0;VkQueue queue{};std::uint32_t family=0;
+        std::shared_ptr<AssetContext> c;std::uint64_t generation=0,diagnostic_generation=0;VkQueue queue{};std::uint32_t family=0;
         std::shared_ptr<NativeAvatarGpuAssets> assets;std::shared_ptr<const NativeSkinAsset> skin_source;
         VkCommandPool pool{};VkCommandBuffer command{};VkFence fence{};bool submitted=false,cancelled=false;
         std::vector<std::unique_ptr<AssetBuffer>> staging;
@@ -149,6 +150,7 @@ struct NativeAvatarAssetStager::Impl {
     std::shared_ptr<AssetContext> c;PFN_vkSetDeviceLoaderData loader{};std::shared_ptr<NativeSkinningGpu> skinning;
     std::weak_ptr<MToonFallbackBank> mtoon_fallback_cache;
     std::unique_ptr<Job> job;NativeAvatarUploadState state=NativeAvatarUploadState::Idle;std::uint64_t failed_generation=0;std::string error;
+    std::uint64_t diagnostic_generation=0;
     std::shared_ptr<const vrm::Avatar> failed_avatar;std::shared_ptr<const NativeSkinAsset> failed_skin;
     NativeSurfaceSelection failed_selection;std::shared_ptr<const NativeMToonRequest> failed_mtoon_request;
     void clear_failure()noexcept{
@@ -197,7 +199,7 @@ struct NativeAvatarAssetStager::Impl {
                 if(mtoon_stride>std::numeric_limits<std::size_t>::max()/mtoon_count||plan.uv.size()>c->mtoon_limits.maxStorageBufferRange/sizeof(std::array<float,2>))throw std::runtime_error("MToon buffers exceed device limits");
             }
         }
-        job=std::make_unique<Job>();auto& out=*job;out.c=c;out.queue=queue;out.family=family;out.generation=generation;out.skin_source=skin;
+        job=std::make_unique<Job>();auto& out=*job;out.c=c;out.queue=queue;out.family=family;out.generation=generation;out.diagnostic_generation=diagnostic_generation;out.skin_source=skin;
         auto data=std::make_shared<NativeAvatarGpuAssets::Impl>();data->c=c;data->source=avatar;data->selection=selection;data->mtoon_request=mtoon_request;data->skin_source=skin;data->skinning_owner=skin?skinning:nullptr;
         const auto old=reuse&&reuse->avatar()==avatar&&reuse->impl_->c->device==c->device&&reuse->impl_->c->get==c->get&&reuse->impl_->c->quarantine==c->quarantine?reuse->impl_:nullptr;
         out.assets=std::shared_ptr<NativeAvatarGpuAssets>(new NativeAvatarGpuAssets(data));
@@ -302,6 +304,7 @@ struct NativeAvatarAssetStager::Impl {
     bool poll(){
         if(!job||!job->submitted)return true;
         const auto result=c->fn<PFN_vkGetFenceStatus>("vkGetFenceStatus")(c->device,job->fence);
+        observe_avatar_loading(job->diagnostic_generation,AvatarLoadStage::Fence,result==VK_SUCCESS?"ready":result==VK_NOT_READY?"pending":"failed","vkGetFenceStatus",result);
         if(result==VK_NOT_READY)return false;
         if(result!=VK_SUCCESS){if(result==VK_ERROR_DEVICE_LOST)job->submitted=false;else c->mark_uncertain();check(result,"Avatar upload completion");}
         job->submitted=false;if(job->assets->skin())skinning->finish_upload(job->assets->skin());job->staging.clear();return true;
@@ -310,6 +313,12 @@ struct NativeAvatarAssetStager::Impl {
 NativeAvatarAssetStager::NativeAvatarAssetStager(VkDevice device,PFN_vkGetDeviceProcAddr get,PFN_vkSetDeviceLoaderData loader,const VkPhysicalDeviceMemoryProperties& memory,std::uint32_t image_dimension_limit,std::shared_ptr<NativeSkinningGpu> skinning,bool* quarantine,const VkPhysicalDeviceLimits& mtoon_limits):
     impl_(std::make_unique<Impl>(device,get,loader,memory,image_dimension_limit,std::move(skinning),quarantine,mtoon_limits)){}
 NativeAvatarAssetStager::~NativeAvatarAssetStager()=default;
+NativeAvatarUploadState NativeAvatarAssetStager::update_candidate(VkQueue queue,std::uint32_t family,std::uint64_t generation,const std::shared_ptr<const vrm::Avatar>& avatar,const std::shared_ptr<const NativeSkinAsset>& skin)noexcept {
+    impl_->diagnostic_generation=generation;
+    const auto state=update(queue,family,generation,avatar,skin);
+    impl_->diagnostic_generation=0;
+    return state;
+}
 NativeAvatarUploadState NativeAvatarAssetStager::update(VkQueue queue,std::uint32_t family,std::uint64_t generation,const std::shared_ptr<const vrm::Avatar>& avatar,const std::shared_ptr<const NativeSkinAsset>& skin)noexcept {
     try{NativeSurfaceSelection basic;if(avatar)basic.features.resize(avatar->materials.size()+1);
         return update(queue,family,generation,avatar,skin,basic);
@@ -324,7 +333,7 @@ NativeAvatarUploadState NativeAvatarAssetStager::update_mtoon(VkQueue queue,std:
         if(impl_->job){auto& job=*impl_->job;
             if(!generation||job.assets->avatar()!=avatar||job.skin_source!=skin||job.assets->surface_selection()!=selection||job.assets->mtoon_request()!=mtoon_request||job.queue!=queue||job.family!=family)job.cancelled=true;
             // A generation-only refresh can adopt identical immutable work.
-            if(!job.cancelled)job.generation=generation;
+            if(!job.cancelled){job.generation=generation;if(impl_->diagnostic_generation)job.diagnostic_generation=impl_->diagnostic_generation;}
             if(!impl_->poll()){impl_->state=NativeAvatarUploadState::Pending;return impl_->state;}
             if(job.cancelled){impl_->job.reset();impl_->state=NativeAvatarUploadState::Idle;}
             else{impl_->state=NativeAvatarUploadState::Ready;return impl_->state;}}
@@ -335,6 +344,7 @@ NativeAvatarUploadState NativeAvatarAssetStager::update_mtoon(VkQueue queue,std:
     impl_->failed_generation=generation;impl_->failed_avatar=avatar;impl_->failed_skin=skin;impl_->failed_mtoon_request=mtoon_request;
     try{impl_->failed_selection=selection;}catch(...){impl_->failed_generation=0;}
     impl_->state=NativeAvatarUploadState::Failed;
+    observe_avatar_loading(impl_->diagnostic_generation,AvatarLoadStage::UploadError,"failed",impl_->error);
     if(impl_->job&&!impl_->job->submitted)impl_->job.reset();
     return impl_->state;
 }

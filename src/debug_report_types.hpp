@@ -5,9 +5,9 @@
 #include <string>
 #include <vector>
 namespace evrm {
-constexpr std::size_t debug_report_archive_limit=16u*1024*1024,debug_report_png_limit=9u*1024*1024;
+constexpr std::size_t debug_report_archive_limit=64u*1024*1024,debug_report_png_limit=9u*1024*1024;
 enum class DebugReportCode:std::uint8_t {None,Unavailable,Busy,Permission,Disk,Stale,Unsupported,Invalid,Limit,Cancelled};
-enum class DebugReportSource:std::uint8_t {Unknown,Clock,System,GraphicsSettings,EngineLog,FileProvider,SceneFrames,Screenshot};
+enum class DebugReportSource:std::uint8_t {Unknown,Clock,System,GraphicsSettings,EngineLog,FileProvider,SceneFrames,Screenshot,RuntimeLog};
 struct DebugReportIssue {
     DebugReportCode code;DebugReportSource source;
     DebugReportIssue(DebugReportCode value,DebugReportSource origin=DebugReportSource::Unknown):code(value),source(origin){}
@@ -21,7 +21,8 @@ struct DebugReportMaterial {std::uint32_t index=0,preset=0;};
 struct DebugReportSettings {bool available=false,avatar_available=false,appearance_available=false,replacement_enabled=true,voice_enabled=false;std::uint32_t voice_source=0,strength=85,sensitivity=50,smoothing_ms=60,whole_preset=0;
     std::vector<DebugReportMaterial> materials;};
 struct DebugReportModel {bool available=false,bundled_sample=false,morphs_known=false;std::uint32_t vrm_version=0,mouth_shapes=0;
-    std::uint64_t meshes=0,vertices=0,indices=0,materials=0,joints=0,morphs=0,textures=0,texture_bytes=0;};
+    std::uint64_t meshes=0,vertices=0,indices=0,materials=0,joints=0,morphs=0,textures=0,texture_bytes=0,material_correction_count=0;
+    std::vector<std::string> material_corrections;};
 struct DebugReportMapLocation {bool available=false,local_world_player=false;std::array<double,3> xyz{};std::uint64_t sample_ms=0;};
 struct DebugReportScene {DebugReportMapLocation location;bool relative_clip_available=false,render_activity_available=false,depth_available=false,lighting_available=false;
     std::array<double,16> player_to_clip{};std::array<std::uint32_t,3> lighting_extent{};

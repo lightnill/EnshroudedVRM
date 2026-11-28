@@ -39,7 +39,9 @@ void prepare_bootstrap_paths(std::wstring_view module_path, std::wstring_view ex
     const auto exe_slash = bootstrap_view::rfind(executable_path,L'\\'), module_slash = bootstrap_view::rfind(module_path,L'\\');
     if (exe_slash == executable_path.npos || !equal(slice(executable_path,exe_slash+1), L"enshrouded.exe")) { out.reason = BootstrapReason::wrong_process; return; }
     if (module_slash == module_path.npos ||
-        (!equal(slice(module_path,module_slash+1), L"vulkan-1.dll") && !equal(slice(module_path,module_slash+1), L"dinput8.dll")) ||
+        (!equal(slice(module_path,module_slash+1), L"vulkan-1.dll") &&
+         !equal(slice(module_path,module_slash+1), L"dinput8.dll") &&
+         !equal(slice(module_path,module_slash+1), L"EnshroudedVRM.dll")) ||
         !equal(slice(module_path,0,module_slash), slice(executable_path,0,exe_slash))) { out.reason = BootstrapReason::wrong_directory; return; }
     if (!local_absolute(module_path) || !local_absolute(executable_path)) { out.reason = BootstrapReason::unsafe_path; return; }
     constexpr auto suffix = bootstrap_view::literal(L"\\EnshroudedVRM\\Runtime\\enshrouded_vrm_layer.json");

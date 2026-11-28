@@ -1,29 +1,106 @@
-# EnshroudedVRM 0.6.1
+# EnshroudedVRM 0.6.2
 
-Press **F8 → Avatar → Player**, choose yourself or a connected player, turn off **No model replacement**, and browse to a .vrm file. Your choices affect what you see on your PC. Other players choose their own models.
+Play Enshrouded as your VRM avatar. By **lightnill**.
 
-## What’s new since 0.5.0
+The Portuguese installation guide is LEIA-ME-PT-BR.txt at the top of the player ZIP.
 
-New avatars use MToon at the title screen and in the world. Choose MToon + Outline for black outlines, or use the model’s outline colour on individual materials. Existing profiles keep their saved appearance settings. The older Enhanced, Matte and Fast choices now appear as Extended Fast Gloss, Extended Fast Matte and Minimal, respectively.
+**This mod is still buggy and incomplete.** This is a feature release, not a claim of stability. The shaders are still being refined: reflections, matcaps, transparency and low-light shading can look wrong. **Lip sync/visemes for other players are not implemented.** Brief native-character fallbacks and loading or frame-time spikes can still occur.
 
-If one player’s pose becomes unavailable, their character can temporarily return to the native model while the other avatars keep rendering. **Forget all models** clears the F8 dropdown. Loaded avatars, appearance settings and player assignments are preserved.
+Avatar replacement supports Enshrouded Steam build **26430625**. The optional input loader can start independently on other game builds.
+
+## New in 0.6.2
+
+- Finite continuous material values outside supported ranges are clamped during import. F8 and debug reports show the material, property, original value and corrected value; the source VRM is unchanged. Structural, reference, type, shape, mode and nonfinite errors still reject import.
+- VRM material catalog corrections and loading history help diagnose models that fail to appear. F8 reports include bounded runtime and game log tails for private support.
+- The input bootstrap supports early chaining from the reviewed Kiln 0.2.0-dev.31.15 input provider using the documented root alias. Other provider versions are not covered by that review.
 
 ## Fixed in 0.6.1
 
-Some VRM 0.x ribbons stayed rigid because their physics were attached to invisible helper bones. The importer now recovers the motion when it finds one matching chain driving the visible ribbon. The optional input chainloader can also start a companion DLL after a game update. Avatar replacement supports Steam build **26430625**.
+- The optional input loader can start after a game update, independently of the game version, Steam build ID and executable hash.
+- Some VRM 0.x exporters attach ribbon physics to invisible helper bones. The importer recovers the motion when it finds a single matching chain that drives the visible ribbon.
 
-## Performance
+## New in 0.6.0
 
-The mod uses CPU time on the game’s main render thread even with avatar replacement turned off, so FPS can be lower than in the unmodded game. Displaying an avatar can lower it further. If your frame rate fluctuates and your PC can sustain 30 FPS but struggles to hold 60, try a **30 FPS cap** for steadier motion. If you already hold a higher frame rate consistently, keep that target.
+- New avatars use MToon in the world and at the title. MToon + Outline uses black edges by default and offers the model colour per material.
+- Saved Auto profiles carry over. Enhanced appears as Extended Fast Gloss, Matte as Extended Fast Matte, and Fast as Minimal. Existing material overrides carry over with their model.
+- Forget all models clears the F8 dropdown. Browse adds a model back. Loaded avatars, saved appearance settings and player assignments are preserved.
+- Each player's replacement can recover independently. The renderer reuses resources and enables the early pose decoder by default. Low-light shadow and highlight appearance can still vary by model.
+- F8 reports identify the running package and runtime. The menu has presentation and fallback fixes for different display configurations.
 
-## Install or upgrade
+## Install and play
 
-Close the game and back up your VRMs and %LOCALAPPDATA%\EnshroudedVRM\State. Extract EnshroudedVRM-0.6.1.zip beside enshrouded.exe, or deploy the complete ZIP with Vortex. If another mod already supplies dinput8.dll, follow the included README’s chainloader instructions before extracting. Keep your saves and shader caches. If you later roll back to 0.5.0, restore its settings backup before launching.
+1. Use **EnshroudedVRM-0.6.2.zip**.
+2. Close Enshrouded. In Steam, choose **Manage > Browse local files** and find **enshrouded.exe**.
+3. Back up personal VRMs and %LOCALAPPDATA%\EnshroudedVRM\State. When updating a manual 0.5.0, 0.6.0 or 0.6.1 install, overwrite all package files together. The game saves and shader caches can stay in place. If returning to 0.5.0 later, restore your matching settings backup before launch. The older runtime can overwrite profiles saved by 0.6.x.
 
-## Known issues
+4. If another mod already owns **dinput8.dll**, preserve that file as **dinput8.chainload.dll** in the same game folder before installing the mod. Do not overwrite an existing chainload file or rename an unidentified DLL. Replace an older EnshroudedVRM dinput8.dll directly; do not chain it. Then extract the complete ZIP and copy the new **dinput8.dll** and the entire **EnshroudedVRM** folder beside **enshrouded.exe**. Avoid a duplicated folder level. The Portuguese guide at the ZIP root is optional documentation.
+5. Launch normally through Steam and press **F8** (or **Fn + F8** on some laptops). Choose a player, disable **No model replacement**, and use **Browse...** or the model list. The original character stays visible until the model is ready.
 
-Running Enshrouded as administrator and playing with HDR enabled are both unsupported in 0.6.1. Launch the game normally and use SDR (HDR off).
+No launcher EXE, batch file, PowerShell startup script, Python, administrator access or separate mod loader is required. Do not use the older script launcher with this package.
 
-Frame generation is unsupported in 0.6.1. With RTX Encore enabled, F8 can open while the native character stays visible. We also observed crashes on exit with Encore enabled. Bright highlights and low-light shadows can obscure detail on some avatars. Lip sync applies only to your own character.
+    Enshrouded/
+      enshrouded.exe
+      dinput8.dll
+      dinput8.chainload.dll  (optional: an existing input loader you preserved)
+      EnshroudedVRM/
+        Runtime/
+        Compatibility/
+        Avatars/
+        release-manifest.json
 
-[Download the player ZIP](https://github.com/lightnill/EnshroudedVRM/releases/tag/v0.6.1) · [Nexus Mods](https://www.nexusmods.com/enshrouded/mods/242) · [Build the project](BUILDING.md)
+For Vortex, manage Enshrouded with its game extension installed. Choose **Install From File**, select the complete ZIP, then **Enable** and **Deploy** with the game closed. Verify that dinput8.dll is beside enshrouded.exe. Keep the complete package together, including its notices. Existing EML installations using **dbghelp.dll** can remain in place; the VRM runtime starts through its own input bootstrap in this release. Earlier Vortex, EML and desktop/laptop multiplayer checks used the 0.5.0 implementation; the exact scope of those checks is recorded in the project's earlier release evidence.
+
+The optional **dinput8.chainload.dll** starts once after Windows initializes the startup DLLs. Windows handles input until the companion is ready and supplies any missing input exports. Each companion can impose its own compatibility requirements. See **%LOCALAPPDATA%\EnshroudedVRM\State\Logs\input-bootstrap-*.log** for the chain result.
+
+## Optional early chain loading with Kiln
+
+For the reviewed Kiln 0.2.0-dev.31.15 combination, keep Kiln's own dinput8.dll. Extract this complete package into a separate folder first. Copy its entire EnshroudedVRM folder beside enshrouded.exe, and copy this package's dinput8.dll there under the name EnshroudedVRM.dll. Do not overwrite Kiln's dinput8.dll or an existing unidentified DLL.
+
+Add EnshroudedVRM.dll to the existing dinput8-chain.ini under [Chain], preserving all other entries. If it has no [Chain] section, append:
+
+    [Chain]
+    EnshroudedVRM.dll
+
+Keep the alias beside enshrouded.exe. Automatic placement under kiln/chain/ and late loading after Vulkan starts are outside the reviewed setup. The reviewed Kiln 0.2.0-dev.31.15 input provider is accepted only from its verified local module; its raw-input/cursor hooks stay in the call chain. Other providers and changed files are refused. The loaded root alias is validated against the expected VRM bootstrap hash, including the retained file locks. An unused on-disk alias does not override direct loading. The alias initializes VRM and reports chain_not_owner; Kiln retains ownership of other chained DLLs. Do not list the runtime DLL itself or both copies of this bootstrap. The regular installation instructions above continue to apply when EnshroudedVRM owns dinput8.dll directly.
+
+## Player models and appearance
+
+**F8 > Avatar > Player** selects whose model the controls edit. **No model replacement** keeps that player native while remembering the selected VRM. Anonymous Player N labels may change between sessions; the remembered choice follows the account. Remote assignments affect world characters only. Your inventory/title previews remain local; survivor previews stay native when their ownership is resolved.
+
+The mod only changes what **your client** renders. It does not send model files or assignments to other clients. Other players must configure their own installation to see their preferred replacements. Native armor is not fitted to VRMs automatically.
+
+Identical model files share appearance settings by content. You can override individual materials or restore inheritance in F8. Forget all models clears only the dropdown. Browse adds a model back. Optional resources may take a moment to load.
+
+The optional bundled sample avatar, assembled by Lightnill using VRoid Studio defaults, is not selected automatically. Its embedded permissions apply separately from the mod's MIT code license; see the avatar README in the player ZIP.
+
+## Voice to viseme
+
+Enable Voice to viseme in F8. **Game voice** uses your local outgoing game-voice audio and requires a voice-enabled session; Single Player may not activate it. **Local microphone** works offline, follows Windows default input or a selected device, and is independent of the game's mute/push-to-talk. Strength, sensitivity and smoothing are adjustable; no manual vowel calibration is required.
+
+Voice always animates **You**, regardless of the selected Player control. **Other players' voice-driven visemes/lip sync do not work yet.** Processing is local; the mod does not record/upload audio or transmit additional viseme data. The game's own voice networking is unchanged.
+
+## Settings and updating
+
+Settings and bounded local logs live in **%LOCALAPPDATA%\EnshroudedVRM\State**. Replace all package files together; do not mix Runtime, shaders, Compatibility or manifests from different releases. Leave a moment after edits for background saving. Preserve models and back up settings before downgrading.
+
+Private per-account choices live in **player-model-assignments.json**, using installation-specific keyed tokens and local paths rather than raw account IDs. Keep player-model-assignments.json private. F8 reports include runtime and game logs for private support. If saving fails, the menu warns and session choices can still work without persistence.
+
+For a first import from an old script installation, only avatar-settings.json and mod-settings.json from the old State folder are imported via the game-local EnshroudedVRM/State directory. Existing user-folder settings win. The old launcher settings.json is not imported.
+
+## Report a problem
+
+Use **F8 > Create debug report**, then **Open reports folder**. The ZIP is saved under **%LOCALAPPDATA%\EnshroudedVRM\State\Reports**. The ZIP includes avatar-loading.log, runtime.log and enshrouded.log when available. Raw logs can contain personal paths, player names or server details. Review the ZIP and share it privately. report.json identifies missing logs or truncated tails. Each raw log is limited to its latest 16 MiB.
+
+Reports include recent timing/fallback counters, selected settings, hardware/model statistics, observed terrain/building/depth/fog context and current **Enshrouded map coordinates** when a fresh qualified local-world sample exists. No real-world location, save files or actual voxel blocks are collected. Missing fields are marked unavailable; a partial report can still help. Reports record the selected voice source at capture time, not complete voice-source history.
+
+Screenshots are off for each new report. If enabled, inspect the exact game-image preview and choose **Include this screenshot** or **Save without screenshot**. Visible names/chat remain visible in an included image. Review the ZIP before sharing it manually; nothing is sent automatically.
+
+## Limits and compatibility
+
+Low-light shading, highlights, reflections and transparency vary with the model and scene. Large models can exhaust available memory. The mod checks the game executable and package hashes at startup. The loader supports the standard C:\Windows system location. See KNOWN-ISSUES.txt for details.
+
+## Remove / developer information
+
+Close the game and remove only this package's dinput8.dll and mod files, preserving personal VRMs. If you preserved another loader as dinput8.chainload.dll, restore its original dinput8.dll name only after this package's input DLL is removed and the destination is free. When using Vortex, disable/purge this package before restoring the previous loader. User-folder settings remain. The mod does not replace the game's executable/data files.
+
+For release changes and licence details, see RELEASE-NOTES.md and THIRD_PARTY_NOTICES.md. This unofficial mod is independent of Keen Games.

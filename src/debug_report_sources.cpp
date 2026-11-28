@@ -80,6 +80,11 @@ void debug_report_observe_model(const PreparedAvatar* prepared)noexcept{
         for(const auto& skin:avatar.skins)model.joints+=skin.joints.size();
         for(const auto& image:avatar.images)model.texture_bytes+=image.rgba.size();
         if(avatar.mouth)model.mouth_shapes=avatar.mouth->available&31u;
+        model.material_correction_count=avatar.material_corrections.count;
+        for(const auto& detail:avatar.material_corrections.details){
+            if(model.material_corrections.size()==vrm::MaterialCorrections::detail_limit||model.material_corrections.size()>=model.material_correction_count)break;
+            model.material_corrections.push_back(detail);
+        }
         // General morph targets are not retained by the current importer.
         // Report that count unavailable instead of pretending it is zero.
         data.model=model;

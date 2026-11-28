@@ -69,6 +69,7 @@ std::size_t field(const Json& object, const char* name, std::size_t default_valu
     return object.contains(name) ? number(object.at(name)) : default_value;
 }
 #include "import_uv.inl"
+#include "import_material_numbers.inl"
 #include "import_surface.inl"
 #include "import_mtoon.inl"
 
@@ -240,6 +241,7 @@ Json preflight(const Bytes& bytes, const ImportLimits& limits) {
     }
     std::size_t surface_index=0;
     for (const auto& material : doc.value("materials", Json::array())) {
+        (void)material_base_color(doc,surface_index);
         (void)parse_surface(doc,surface_index);
         (void)parse_mtoon(doc,surface_index++);
         if (material.contains("pbrMetallicRoughness") && material.at("pbrMetallicRoughness").contains("baseColorTexture")) {
@@ -515,15 +517,12 @@ void build_materials(tinygltf::Model& model, const Json& doc, Avatar& avatar) {
         }
         avatar.textures.push_back(texture);
     }
+    MaterialRepairCollector repairs(avatar.material_corrections);
     for (std::size_t i = 0; i < model.materials.size(); ++i) {
         const auto& source = model.materials[i]; Material material; material.name = source.name;
-        material.surface=parse_surface(doc,i);
-        material.mtoon=parse_mtoon(doc,i);
-        require(source.pbrMetallicRoughness.baseColorFactor.size() == 4, "Invalid base color shape");
-        for (int c = 0; c < 4; ++c) {
-            material.base_color[c] = checked_float(source.pbrMetallicRoughness.baseColorFactor[c]);
-            require(material.base_color[c] >= 0 && material.base_color[c] <= 1, "Invalid base color range");
-        }
+        material.surface=parse_surface(doc,i,&repairs);
+        material.mtoon=parse_mtoon(doc,i,&repairs);
+        material.base_color=material_base_color(doc,i,&repairs);
         const auto& info = source.pbrMetallicRoughness.baseColorTexture;
         material.base_texture = info.index;
         if (info.index != -1) {
@@ -533,7 +532,7 @@ void build_materials(tinygltf::Model& model, const Json& doc, Avatar& avatar) {
         }
         require(source.alphaMode == "OPAQUE" || source.alphaMode == "MASK" || source.alphaMode == "BLEND", "Invalid alpha mode");
         material.alpha = source.alphaMode == "MASK" ? AlphaMode::Mask : source.alphaMode == "BLEND" ? AlphaMode::Blend : AlphaMode::Opaque;
-        material.alpha_cutoff = checked_float(source.alphaCutoff);
+        material.alpha_cutoff = material.mtoon?material_number(doc,i,Json(source.alphaCutoff),"alphaCutoff",0,1,&repairs,"Invalid MToon numeric range"):checked_float(source.alphaCutoff);
         material.double_sided = source.doubleSided;
         material.unlit = source.extensions.count("KHR_materials_unlit") != 0;
         if (source.extensions.count("VRMC_materials_mtoon"))

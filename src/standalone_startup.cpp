@@ -5,6 +5,7 @@
 #include "sha256.hpp"
 #include "../vendor/tinygltf/json.hpp"
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <set>
 #include <stdexcept>
@@ -13,6 +14,10 @@ namespace evrm {
 struct RuntimePackageLease {std::vector<std::unique_ptr<detail::StandaloneFile>> files;};
 namespace {
 struct Declined {const char* reason;};
+struct LoadedBootstrap {
+    HMODULE module=nullptr;
+    ~LoadedBootstrap(){if(module)FreeLibrary(module);}
+};
 void need(bool good,const char* reason) {if(!good)throw Declined{reason};}
 std::string hex(const detail::Sha256Digest& digest) {
     const char alphabet[]="0123456789abcdef";std::string output;output.reserve(64);
@@ -77,13 +82,23 @@ RuntimeStartupContext evaluate_runtime_startup(const RuntimeStartupInput& input,
         need(!result.version.empty() && result.version.size()<=64 && std::all_of(result.version.begin(),result.version.end(),[](unsigned char c){return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='-'||c=='_';}),"manifest-version");
         const auto publication=json.at("publication_status").get<std::string>();need(publication=="private-development" || publication=="preview" || publication=="release","manifest-invalid");
         const auto& files=json.at("files");need(files.is_array() && files.size()==std::size(standalone_package_members),"manifest-members");
+        auto bootstrap_path=result.game_directory/L"dinput8.dll";
+        const auto alias=result.game_directory/L"EnshroudedVRM.dll";LoadedBootstrap loaded;
+        // A chained bootstrap is validated under its approved, actually mapped
+        // root alias. An unused on-disk alias cannot replace the direct member.
+        if(GetModuleHandleExW(0,alias.c_str(),&loaded.module)) {
+            std::array<wchar_t,32768> mapped{};
+            const auto count=GetModuleFileNameW(loaded.module,mapped.data(),DWORD(mapped.size()));
+            need(count && count<mapped.size() && detail::same_standalone_path(mapped.data(),alias),"bootstrap-layout");
+            bootstrap_path=alias;
+        }
         std::set<std::string> seen;
         for(const auto& entry:files) {
             need(entry.is_object() && entry.size()==2 && entry.at("path").is_string() && entry.at("sha256").is_string(),"manifest-members");
             const auto name=entry.at("path").get<std::string>(),digest=entry.at("sha256").get<std::string>();
             need(std::find(std::begin(standalone_package_members),std::end(standalone_package_members),name)!=std::end(standalone_package_members) && seen.insert(name).second,"manifest-members");
             need(digest.size()==64 && std::all_of(digest.begin(),digest.end(),[](char c){return (c>='0'&&c<='9')||(c>='a'&&c<='f');}),"manifest-digest");
-            const auto path=result.game_directory/std::filesystem::u8path(name);
+            const auto path=name=="dinput8.dll"?bootstrap_path:result.game_directory/std::filesystem::u8path(name);
             for(auto directory=path.parent_path();!detail::same_standalone_path(directory,result.game_directory);directory=directory.parent_path())lock_directory(directory);
             auto file=std::make_unique<detail::StandaloneFile>(path,false,detail::StandaloneReadPolicy::ImmutablePackage);const auto bytes=file->read(64*1024*1024);
             need(result.hashed_bytes<=128*1024*1024-bytes.size(),"package-size");

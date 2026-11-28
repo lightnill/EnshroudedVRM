@@ -69,13 +69,17 @@ struct AvatarService::Impl {
             const auto& state=replacement&&replacement->id==entry.first?*replacement:entry.second;
             auto menu=std::make_shared<AvatarMenuSnapshot>();menu->subject=state.id;menu->players=players;menu->choices=list?list:choices;
             menu->preferences_loaded=loaded;menu->revision=revision+1;menu->replacement_enabled=state.enabled;
-            menu->save_failed=legacy_save_failed||dropdown_save_failed||(state.identity.account&&(account_save_failed||state.account_admission_failed));menu->state=state.state;menu->error=state.error.substr(0,256);
+            menu->save_failed=legacy_save_failed||dropdown_save_failed||(state.identity.account&&(account_save_failed||state.account_admission_failed));menu->state=state.state;menu->error=state.error.substr(0,767);
             if(state.account_admission_failed&&menu->error.empty())menu->error="Choice is session-only: saved player capacity or storage unavailable";
             menu->path=state.path;
             if(!state.path.empty())menu->name=std::filesystem::u8path(state.path).filename().u8string();
             if(state.active){
                 const auto& model=*state.active;menu->name=model.name;menu->path=model.path;menu->fingerprint=model.fingerprint;
                 menu->decoded_texture_bytes=model.decoded_texture_bytes;menu->retained_cpu_buffer_bytes=model.retained_cpu_buffer_bytes;menu->mtoon_materials=model.mtoon_materials;
+                if(model.asset&&model.asset->material_corrections.count){
+                    menu->material_correction_count=model.asset->material_corrections.count;
+                    menu->material_corrections=std::shared_ptr<const std::vector<std::string>>(model.asset,&model.asset->material_corrections.details);
+                }
                 auto found=result->looks.find(model.fingerprint);
                 if(found==result->looks.end()){
                     Look look;const auto previous=old?old->looks.find(model.fingerprint):std::map<std::string,Look>::const_iterator{};
@@ -233,19 +237,26 @@ struct AvatarService::Impl {
             else request_locked(state,picked.path,false,0,true,state.list_request_generation==request.generation);
             return;
         }
+        observe_avatar_loading(request.generation,AvatarLoadStage::Import,"started");
         AvatarLoadResult result;
         try{result=options.loader?options.loader(request.path,options.context):load_prepared_avatar(request.path);}
         catch(...){result.error="Avatar loading failed";}
         std::lock_guard<std::mutex> lock(changes);if(!current(request))return;auto& state=states.at(request.subject);
         if(!result||!valid_avatar_fingerprint(result.model->fingerprint)||!valid_avatar_path(result.model->path)){
-            state.state=AvatarLoadState::Error;state.error=result.error.empty()?"Avatar preparation failed":result.error;publish();return;
+            state.state=AvatarLoadState::Error;state.error=result.error.empty()?"Avatar preparation failed":result.error;observe_avatar_loading(request.generation,AvatarLoadStage::Import,"failed","model import failed",0,state.error);publish();return;
+        }
+        const auto& corrections=result.model->asset->material_corrections;
+        if(corrections.count){
+            const auto details=std::min<std::uint64_t>(corrections.count,std::min(corrections.details.size(),vrm::MaterialCorrections::detail_limit));
+            log_event_lazy([&]{return "avatar-import.material-corrections count="+std::to_string(corrections.count)+" details="+std::to_string(details)+" omitted="+std::to_string(corrections.count-details);});
+            for(std::size_t i=0;i<details;++i)log_event_lazy([&]{return "avatar-import.material-correction "+corrections.details[i];});
         }
         for(const auto& item:states)if(item.second.active&&item.second.active->fingerprint==result.model->fingerprint){
             auto shared=std::make_shared<PreparedAvatar>(*result.model);shared->asset=item.second.active->asset;shared->skin=item.second.active->skin;
             shared->decoded_texture_bytes=item.second.active->decoded_texture_bytes;shared->retained_cpu_buffer_bytes=item.second.active->retained_cpu_buffer_bytes;
             result.model=std::move(shared);break;
         }
-        state.candidate=std::make_shared<const AvatarCandidate>(AvatarCandidate{request.generation,std::move(result.model),request.subject});state.state=AvatarLoadState::Preparing;state.error.clear();publish();
+        state.candidate=std::make_shared<const AvatarCandidate>(AvatarCandidate{request.generation,std::move(result.model),request.subject});state.state=AvatarLoadState::Preparing;state.error.clear();publish();observe_avatar_loading(request.generation,AvatarLoadStage::Import,"ready");
     }
     void run()noexcept{
         SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
@@ -382,7 +393,7 @@ bool AvatarService::commit_candidate(const AvatarCandidatePtr& candidate,bool(*a
         if(found==impl_->states.end()||!found->second.enabled||found->second.desired!=candidate->generation||found->second.candidate!=candidate)return false;
         auto state=found->second;state.active=candidate->model;state.selection=candidate;state.candidate.reset();state.path=candidate->model->path;state.state=AvatarLoadState::Ready;state.error.clear();
         auto prefs=impl_->prefs;const auto local_path=prefs.selected_path;remember(prefs,*candidate->model);if(!candidate->subject.empty())prefs.selected_path=local_path;else prefs.replacement_enabled=state.enabled;
-        if(!valid_avatar_preferences(prefs))return false;
+        if(!valid_avatar_preferences(prefs)){observe_avatar_loading(candidate->generation,AvatarLoadStage::Service,"waiting","preferences-invalid");return false;}
         auto dropdown=impl_->dropdown;
         const bool list_add=dropdown.remembered_only&&state.list_request_generation==candidate->generation;
         if(list_add){dropdown.paths.erase(std::remove_if(dropdown.paths.begin(),dropdown.paths.end(),[&](const auto& path){return same_path(path,state.path);}),dropdown.paths.end());dropdown.paths.insert(dropdown.paths.begin(),state.path);}
@@ -390,12 +401,13 @@ bool AvatarService::commit_candidate(const AvatarCandidatePtr& candidate,bool(*a
         if(state.identity.account){state.account_unsaved=true;state.account_intent=impl_->account_intent+1;state.account_admission_failed|=!account_ok;}
         // Preallocate all exported model/menu states before touching device state.
         const auto next=impl_->prepare_exports(&state,&prefs,impl_->style+1);
-        if(!activate(context,*candidate))return false;
+        if(!activate(context,*candidate)){observe_avatar_loading(candidate->generation,AvatarLoadStage::Service,"waiting","device-activation-pending");return false;}
         found->second=std::move(state);impl_->prefs=std::move(prefs);impl_->accounts=std::move(accounts);++impl_->style;++impl_->revision;
         if(found->second.identity.account)impl_->account_intent=found->second.account_intent;
         if(!impl_->account_store_safe&&found->second.identity.account)impl_->account_save_failed=true;
         impl_->dropdown=std::move(dropdown);if(list_add)++impl_->dropdown_revision;++impl_->catalogue_revision;
         std::atomic_store(&impl_->exports,next);impl_->refresh=true;impl_->dirty(true,found->second.identity.account&&account_ok);
+        observe_avatar_loading(candidate->generation,AvatarLoadStage::Service,"committed");
         log_event_lazy([&]{return "avatar-switch.committed generation="+std::to_string(candidate->generation);});return true;
     }catch(...){return false;}
 }
@@ -409,6 +421,7 @@ bool AvatarService::adopt_selection(const AvatarCandidatePtr& selected,bool(*act
 void AvatarService::fail_candidate(std::uint64_t generation,const std::string& reason,const std::string& subject)noexcept {
     if(!ready())return;
     try{std::lock_guard<std::mutex> lock(impl_->changes);const auto found=impl_->states.find(subject);if(found==impl_->states.end()||found->second.desired!=generation||!found->second.candidate)return;
+        observe_avatar_loading(generation,AvatarLoadStage::Service,"failed",reason);
         found->second.candidate.reset();found->second.state=AvatarLoadState::Error;found->second.error=reason.substr(0,256);impl_->publish();
     }catch(...) {}
 }

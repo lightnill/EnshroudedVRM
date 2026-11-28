@@ -1,3 +1,4 @@
+#include "avatar_load_diagnostics.hpp"
 #include "avatar_service.hpp"
 #include "player_assignments.hpp"
 #include <deque>

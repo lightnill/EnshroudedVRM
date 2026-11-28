@@ -1,3 +1,4 @@
+#include "avatar_load_diagnostics.hpp"
 #define VK_NO_PROTOTYPES
 #include "native_backend.hpp"
 #include "native_surface_material.hpp"

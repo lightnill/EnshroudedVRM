@@ -84,19 +84,29 @@ NativeAvatarUploadState NativeBackend::prepare_player_model(VkQueue queue,std::u
         if(impl->assets&&impl->assets->avatar()==candidate->model->asset&&!impl->assets->skin()&&!candidate->model->skin)return staged(impl->assets);
         if(impl->player_upload&&(impl->player_upload->subject!=candidate->subject||impl->player_upload->generation!=candidate->generation||impl->player_upload->model!=candidate->model))return NativeAvatarUploadState::Pending;
         impl->queue=queue;impl->family=family;impl->initialize();impl->player_upload=candidate;
-        impl->ensure_asset_stager();const auto state=impl->asset_stager->update(queue,family,candidate->generation,candidate->model->asset,candidate->model->skin);
+        impl->ensure_asset_stager();const auto state=impl->asset_stager->update_candidate(queue,family,candidate->generation,candidate->model->asset,candidate->model->skin);
         if(state==NativeAvatarUploadState::Ready){auto ready=impl->asset_stager->take_ready(candidate->generation,candidate->model->asset);impl->player_upload.reset();if(!ready)return NativeAvatarUploadState::Failed;return staged(std::move(ready));}
         if(state==NativeAvatarUploadState::Failed)impl->player_upload.reset();
         return state;
-    }catch(...){return NativeAvatarUploadState::Failed;}
+    }catch(const std::exception& error){observe_avatar_loading(candidate?candidate->generation:0,AvatarLoadStage::UploadError,"failed",error.what());return NativeAvatarUploadState::Failed;}catch(...){observe_avatar_loading(candidate?candidate->generation:0,AvatarLoadStage::UploadError,"failed","unknown-exception");return NativeAvatarUploadState::Failed;}
 }
 bool NativeBackend::activate_player_model(const AvatarCandidate& candidate,bool(*commit)(void*,std::uint64_t)noexcept,void* context)noexcept {
     try{std::lock_guard<std::mutex> lock(impl->mutex);
         const auto found=impl->player_models.find(candidate.subject);
-        if(!impl->replacement_enabled||impl->disabled||impl->context.uncertain||!candidate.model||found==impl->player_models.end()||!commit)return false;
+        const auto waiting=[&](const char* reason){observe_avatar_loading(candidate.generation,AvatarLoadStage::Backend,"waiting",reason);return false;};
+        if(!impl->replacement_enabled)return waiting("replacement-disabled");
+        if(impl->disabled)return waiting("backend-disabled");
+        if(impl->context.uncertain)return waiting("device-uncertain");
+        if(!candidate.model)return waiting("candidate-model-missing");
+        if(found==impl->player_models.end())return waiting("backend-model-missing");
+        if(!commit)return waiting("commit-callback-missing");
         auto& target=found->second;
-        if(!target.staged||!target.ready||target.staged->subject!=candidate.subject||target.staged->generation!=candidate.generation||target.staged->model!=candidate.model||target.ready->avatar()!=candidate.model->asset)return false;
-        if(!commit(context,impl->metadata.buffer_epoch()))return false;
+        if(!target.staged)return waiting("staged-candidate-missing");
+        if(!target.ready)return waiting("gpu-assets-pending");
+        if(target.staged->subject!=candidate.subject||target.staged->generation!=candidate.generation||target.staged->model!=candidate.model)return waiting("staged-candidate-mismatch");
+        if(target.ready->avatar()!=candidate.model->asset)return waiting("gpu-asset-mismatch");
+        if(!commit(context,impl->metadata.buffer_epoch()))return waiting("renderer-activation-pending");
+        observe_avatar_loading(candidate.generation,AvatarLoadStage::Backend,"activated");
         target.assets=std::move(target.ready);target.skin=candidate.model->skin;target.generation=candidate.generation;target.staged.reset();
         impl->tool_slots.disable_subject(candidate.subject);
         // Existing publications fail assignment/asset checks; other subjects

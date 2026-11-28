@@ -91,10 +91,16 @@ struct Material {
     std::shared_ptr<const MaterialSurface> surface;
     std::shared_ptr<const MToonMaterial> mtoon;
 };
+struct MaterialCorrections {
+    static constexpr std::size_t detail_limit=32;
+    std::uint64_t count=0;
+    std::vector<std::string> details;
+};
 struct Avatar {
     VrmVersion version = VrmVersion::V1;
     std::string title, license;
     std::vector<std::string> authors, warnings;
+    MaterialCorrections material_corrections;
     std::vector<Node> nodes;
     std::vector<Mesh> meshes;
     std::vector<Skin> skins;

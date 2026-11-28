@@ -146,7 +146,13 @@ Matrix actor_matrix(const Reader& instances, std::size_t offset, const std::arra
 } // namespace
 
 struct EnshroudedBridge::Impl {
-    struct Descriptor { std::array<double,3> native_scale{},offset{}; std::vector<std::uint32_t> palette,auxiliary,owner_prefix; std::vector<std::string> guids; bool reject=false; };
+    struct Descriptor {
+        std::array<double,3> native_scale{},offset{};
+        std::array<std::uint32_t,6> exact_bits{};
+        std::vector<std::uint32_t> palette,auxiliary,owner_prefix;
+        std::vector<std::string> guids;
+        bool reject=false,exact_certified=false;
+    };
     struct Match { std::vector<std::uint32_t> palette,auxiliary; std::vector<std::string> guids; bool found=false; };
     std::vector<Matrix> rest;
     std::map<std::string,std::uint32_t> semantics;
@@ -229,6 +235,31 @@ struct EnshroudedBridge::Impl {
                 for(const auto& option:palettes)for(std::size_t i=descriptor.owner_prefix.size();i<option.size();++i)
                     for(const auto& semantic:semantics)require(option[i]!=semantic.second,"Partial palette would omit a mapped semantic");
             }
+            if(entry.contains("exact_native_descriptor")){
+                const auto& policy=entry.at("exact_native_descriptor");
+                require(policy.is_object()&&policy.size()==3&&policy.contains("policy")&&
+                    policy.contains("scale_bits")&&policy.contains("offset_bits")&&policy.at("policy")=="packed-bounds-v1",
+                    "Unsupported exact native descriptor policy");
+                require(entry.at("must_reject_pose_binding").get<bool>()&&entry.at("palette_options").size()==1&&
+                    entry.at("auxiliary_palette_options").size()==1&&descriptor.owner_prefix.empty(),
+                    "Exact native descriptor requires one complete palette and auxiliary classification");
+                for(unsigned kind=0;kind<2;++kind){
+                    const auto& bits=policy.at(kind?"offset_bits":"scale_bits");
+                    require(bits.is_array()&&bits.size()==3,"Invalid exact native descriptor bits");
+                    for(unsigned axis=0;axis<3;++axis){
+                        const auto expected=number(bits[axis]);
+                        const double native=kind?descriptor.offset[axis]:descriptor.native_scale[axis];
+                        const float packed=static_cast<float>(kind?native:native/position_quantization);
+                        std::uint32_t encoded;static_assert(sizeof(packed)==sizeof(encoded),"Expected float32 native bounds");
+                        std::memcpy(&encoded,&packed,sizeof(encoded));
+                        const double decoded=static_cast<double>(packed)*(kind?1.0:position_quantization);
+                        require(std::isfinite(packed)&&encoded==expected&&std::abs(decoded-native)<=tolerance,
+                            "Exact native descriptor bits differ from catalog bounds");
+                        descriptor.exact_bits[kind*3+axis]=expected;
+                    }
+                }
+                descriptor.exact_certified=true;
+            }
             for (const auto& match : entry.at("matches")) guids.insert(match.at("guid").get<std::string>());
             require(!guids.empty(),"Catalog descriptor lacks resource provenance"); descriptor.guids.assign(guids.begin(),guids.end());
             const auto vertices=number(entry.at("vertexCount")),indices=number(entry.at("indexCount"));
@@ -244,22 +275,44 @@ struct EnshroudedBridge::Impl {
                 require(!overlap,"Partial-palette signature overlaps another catalog tolerance box");
             }
         }
+        // Certificates resolve audited near-signature collisions only. Every
+        // overlapping record must participate, with a distinct native encoding.
+        for(const auto& group:descriptors)for(std::size_t i=0;i<group.second.size();++i){
+            const auto& certified=group.second[i];if(!certified.exact_certified)continue;
+            bool companion=false;
+            for(std::size_t j=0;j<group.second.size();++j){if(i==j)continue;const auto& other=group.second[j];bool overlap=true;
+                for(unsigned axis=0;axis<3;++axis)overlap=overlap&&
+                    std::abs(certified.native_scale[axis]-other.native_scale[axis])<=2*tolerance&&
+                    std::abs(certified.offset[axis]-other.offset[axis])<=2*tolerance;
+                if(!overlap)continue;
+                require(other.exact_certified&&certified.exact_bits!=other.exact_bits,
+                    "Exact native descriptor overlaps an uncertified or identical signature");
+                companion=true;
+            }
+            require(companion,"Exact native descriptor lacks an overlapping certified companion");
+        }
     }
     Match match(const Reader& mesh, std::size_t offset,std::uint32_t mesh_id,std::uint32_t instance_id,const Reader& instances,bool owner_partial_allowed,unsigned diagnostic_context) const {
         mesh.span(offset,mesh_stride); const auto it=descriptors.find(count_key(mesh.u32(offset+44),mesh.u32(offset+36)));
         if (it==descriptors.end()) return {};
-        std::array<double,3> scale{},position{};
+        std::array<double,3> scale{},position{};std::array<std::uint32_t,6> bits{};
         for (unsigned i=0;i<3;++i) {
             scale[i]=static_cast<double>(mesh.f32(offset+i*4))*position_quantization; position[i]=mesh.f32(offset+16+i*4);
+            bits[i]=mesh.u32(offset+i*4);bits[3+i]=mesh.u32(offset+16+i*4);
             require(std::isfinite(scale[i]) && std::isfinite(position[i]),"Nonfinite candidate mesh descriptor");
+        }
+        const Descriptor* exact=nullptr;
+        for(const auto& descriptor:it->second)if(descriptor.exact_certified&&descriptor.exact_bits==bits){
+            require(!exact,"Duplicated exact native descriptor match");exact=&descriptor;
         }
         Match result; std::set<std::string> guids;
         for (const auto& descriptor : it->second) {
+            if(exact&&descriptor.exact_certified&& &descriptor!=exact)continue;
             bool close=true;
             for (unsigned i=0;i<3;++i) close=close && std::abs(scale[i]-descriptor.native_scale[i])<=tolerance && std::abs(position[i]-descriptor.offset[i])<=tolerance;
             if (!close) continue;
             const bool partial=owner_partial_allowed&&!descriptor.owner_prefix.empty();
-            if(descriptor.reject&&!partial){
+            if(descriptor.reject&&!partial&& &descriptor!=exact){
                 std::ostringstream detail;detail.imbue(std::locale::classic());detail.precision(17);
                 detail<<"owner-filter="<<bool(diagnostic_context&1)<<" account-present="<<bool(diagnostic_context&2)
                     <<" association-valid="<<bool(diagnostic_context&4)<<" preview-tagged="<<bool(diagnostic_context&8)

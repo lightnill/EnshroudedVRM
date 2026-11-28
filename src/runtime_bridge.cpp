@@ -1,3 +1,4 @@
+#include "avatar_load_diagnostics.hpp"
 #define VK_NO_PROTOTYPES
 #define VK_USE_PLATFORM_WIN32_KHR
 #if defined(_MSC_VER)
@@ -552,14 +553,22 @@ EVRM_EXPORT VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue queue, const VkPresent
         if(state->native){state->native->set_replacement_enabled(replacement_enabled);if(avatar_subjects)state->native->retain_player_models(*avatar_subjects);}
         if(state->avatar&&avatar_subjects)state->avatar->retain_player_models(*avatar_subjects);
     }
+    if(!retry&&avatar_subjects&&(!state->native||!state->avatar||!state->probe)){
+        const char* missing=!state->native?"native-backend-unavailable":!state->avatar?"avatar-renderer-unavailable":"capture-probe-unavailable";
+        for(const auto& subject:*avatar_subjects)if(subject.candidate)
+            evrm::observe_avatar_loading(subject.candidate->generation,evrm::AvatarLoadStage::Prerequisite,"waiting",missing);
+    }
     if(!retry&&state->native&&state->avatar&&state->probe&&avatar_service&&avatar_subjects){
         uint32_t family=UINT32_MAX;
         if(state->probe->queue_family(queue,family)){
             for(const auto& subject:*avatar_subjects){
                 const auto candidate=evrm::avatar_device_request(*avatar_service,state->avatar->prepared_player_model(subject.subject),subject.subject,
                     subject.selection&&state->native->player_model_ready(*subject.selection));
-                if(!candidate){if(subject.subject.empty()){std::string unused;state->avatar->stage_candidate({},false,unused);}continue;}
+                if(!candidate){if(subject.candidate)evrm::observe_avatar_loading(subject.candidate->generation,evrm::AvatarLoadStage::Service,"waiting","device-request-unavailable",avatar_service->ready());if(subject.subject.empty()){std::string unused;state->avatar->stage_candidate({},false,unused);}continue;}
+                evrm::observe_avatar_loading(candidate->generation,evrm::AvatarLoadStage::Prerequisite,"ready");
                 const auto upload=state->native->prepare_player_model(queue,family,candidate);
+                const char* upload_status=upload==evrm::NativeAvatarUploadState::Ready?"ready":upload==evrm::NativeAvatarUploadState::Pending?"pending":upload==evrm::NativeAvatarUploadState::Failed?"failed":"idle";
+                evrm::observe_avatar_loading(candidate->generation,evrm::AvatarLoadStage::Upload,upload_status);
                 std::string error;
                 if(!state->avatar->stage_player_candidate(candidate,upload==evrm::NativeAvatarUploadState::Ready,error))
                     avatar_service->fail_candidate(candidate->generation,error.empty()?"Could not prepare model motion":error,candidate->subject);
@@ -567,6 +576,9 @@ EVRM_EXPORT VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue queue, const VkPresent
                     avatar_service->fail_candidate(candidate->generation,"Could not prepare model graphics; current avatar kept",candidate->subject);
                 else if(avatar_candidate_count<avatar_candidates.size())avatar_candidates[avatar_candidate_count++]=candidate;
             }
+        }else{
+            for(const auto& subject:*avatar_subjects)if(subject.candidate)
+                evrm::observe_avatar_loading(subject.candidate->generation,evrm::AvatarLoadStage::Prerequisite,"waiting","presentation-queue-family-unavailable");
         }
     }
     const auto native_buffer_epoch=state->native?state->native->state().buffer_epoch():0;

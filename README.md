@@ -4,7 +4,7 @@ Play Enshrouded as your VRM avatar. By **lightnill**.
 
 The Portuguese installation guide is LEIA-ME-PT-BR.txt at the top of the player ZIP.
 
-**This mod is still buggy and incomplete.** This is a feature release, not a claim of stability. The shaders are still being refined: reflections, matcaps, transparency and low-light shading can look wrong. **Lip sync/visemes for other players are not implemented.** Brief native-character fallbacks and loading or frame-time spikes can still occur.
+**This mod is still in development, with improved stability since 0.5.0.** The shaders are still being refined: reflections, matcaps, transparency and low-light shading can look wrong. **Lip sync/visemes for other players are not implemented.** Brief native-character fallbacks and loading or frame-time spikes can still occur.
 
 Avatar replacement supports Enshrouded Steam build **26430625**. The optional input loader can start independently on other game builds.
 

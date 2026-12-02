@@ -37,8 +37,8 @@ struct NativeVolumeSnapshotCapabilities {
 // consumer. At most idle_limit storages are idle; one that stays idle longer
 // than idle_milliseconds is destroyed by release_expired(). Storage is reissued
 // only for the exact extent. Its output contents are never reused: record()
-// discards them (UNDEFINED layout) and the full Populate copy rewrites every
-// voxel. Views of the native source images are never retained. Each storage was
+// discards them (UNDEFINED layout). The compute shader copies the logical
+// Populate region and initializes every remaining output voxel. Each storage was
 // admitted under NativeVolumeSnapshot::memory_byte_limit on actual allocations.
 // Serialized by the caller with snapshot construction and recording.
 class NativeVolumeSnapshotReuse {
@@ -72,23 +72,24 @@ private:
     struct Impl;std::shared_ptr<Impl> impl;
     friend class NativeVolumeSnapshot;
 };
-// One snapshot per primary recording. Caller proves exact fully covering native
-// Populate and records this immediately after it, before ANY next native
-// command; maintains current ordinary sources/backing under its source guard;
-// and retains every object until completion. No activation or commit writes.
+// One snapshot per primary recording. The caller proves the native Populate
+// dispatch, binds its parameters at the effective byte offset, keeps all three
+// native inputs valid through execution, and retains the snapshot until completion.
 class NativeVolumeSnapshot {
 public:
     static constexpr VkDeviceSize memory_byte_limit=VkDeviceSize(64)*1024*1024;
+    static constexpr VkDeviceSize populate_parameters_bytes=2400;
     // Preserve native packed radiance bits plus the original R32F visibility.
     static constexpr std::uint64_t voxel_limit=memory_byte_limit/8;
     NativeVolumeSnapshot(VkDevice,PFN_vkGetDeviceProcAddr,
-        const std::array<NativeVolumeSnapshotSource,2>&,const NativeVolumeSnapshotCapabilities&,
+        const std::array<NativeVolumeSnapshotSource,2>&,const VkDescriptorBufferInfo& populate,const NativeVolumeSnapshotCapabilities&,
         const std::uint32_t* spirv,std::size_t word_count,std::shared_ptr<NativeVolumeSnapshotReuse> reuse={});
     ~NativeVolumeSnapshot();
     NativeVolumeSnapshot(const NativeVolumeSnapshot&)=delete;
     NativeVolumeSnapshot& operator=(const NativeVolumeSnapshot&)=delete;
     bool record(VkCommandBuffer,VkPipeline native_pipeline,VkPipelineLayout compatible_layout,
-        std::uint32_t native_set_count,const VkDescriptorSet*,std::uint32_t gx,std::uint32_t gy,std::uint32_t gz) noexcept;
+        std::uint32_t native_set_count,const VkDescriptorSet*,std::uint32_t gx,std::uint32_t gy,std::uint32_t gz,
+        std::uint32_t dynamic_offset_count=0,const std::uint32_t* dynamic_offsets=nullptr) noexcept;
     std::array<VkDescriptorImageInfo,2> outputs() const noexcept;
     // Sticky: no Vulkan teardown under uncertain completion. Device destruction
     // ultimately reclaims quarantined objects; this never waits or resubmits.

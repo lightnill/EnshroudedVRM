@@ -1,11 +1,11 @@
-EnshroudedVRM 0.6.2 — current bugs and incomplete features
+EnshroudedVRM 0.6.3 — current bugs and incomplete features
 
 This implementation is still buggy and incomplete. It is not at the intended
 quality/stability level. There is no Preview suffix in the release name.
 
-Avatar replacement supports Steam game build 26430625. The reference executable has SHA256
-5d9ef2f140b8ed49e30dbee655841b89d08baec20f799a1817e171a18a850c77.
-Keep 0.3.3 for old build 26320373. Do not mix files from different releases.
+Avatar replacement supports Steam game build 27063612. The reference executable has SHA256
+20f1d447dffba3f027295ce8923296305b3ca7cd3db7e582c6030b958c306e9d.
+Use 0.6.2 for Steam build 26430625. Keep each release’s files together.
 
 SHADERS / IMPORTER
 MToon and MToon + Outline support authored VRM features. Custom Unity shaders and arbitrary masks have limited support. Low-light shadow edges and bright highlights can look unnatural. For individual models, try Extended Fast Matte or Minimal.

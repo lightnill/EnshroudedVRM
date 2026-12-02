@@ -73,11 +73,13 @@ constexpr SceneContract scene_contracts[]={
     // Model_GBuffer_DetailScattering_MeshletEmulation Debug
     {2,false,28260,sha("d73900eaa84e7ab1f67487d2613aea9cfd56d87085a47d67e3525776d63a9970"),0,{},0,{},45136,sha("9acbd93ccdbeb477835004ae81eb163cc3ac5b58b360e961c854a63c94c916c7"),transform(4)},
     // PbrModelChunk_Visibility default
-    {2,false,4540,sha("7397fc93d03b97bf41e6b804c59eb575485d6ab5f86641d1192535ed3d52a6f3"),0,{},0,{},288,sha("b6556027db35715c0ee9473e5444a70cddddf813509349765305490e9988d50b"),transform(2)},
+    {2,false,4540,sha("ec1d0d5e6d84f08214a18a6e1ab7178f654578c90242709b45b607c46f063289"),0,{},0,{},276,sha("270697f4aac1e684e2efc79f91206dc70d0623fba5f0092eaf4ce7cd3daa0c6e"),transform(2)},
+    // PbrModelChunk_Visibility_Discard and its double-sided variant
+    {2,false,5120,sha("14ef323183e6b17f13605474105c2be9e67b9e358fa9438751d878ec4e2c64b6"),0,{},0,{},3120,sha("082ace04c536b52a27c5658dc3f6129c65cc40b7df2938ad2c8c97283e90323e"),transform(2)},
     // PbrModelChunk_GBuffer default
-    {2,false,8924,sha("42ac9f86cebde5509526091ba39f02f239e84370fe17b1abee9461fb20a19218"),0,{},0,{},24272,sha("74f72769dafa184f38fdd9c741b5b8e5d2add26d9885776c2b38f29882f1e377"),transform(2)},
+    {2,false,8924,sha("574a0c36a1df4ea62d44cbb4a0b7993532738e30999a891fbbdc30e2f9846472"),0,{},0,{},24632,sha("b8b874bb70cfcf2c18557cce9c1b7306c003f06955150322fa8ee6dc2cf89b6e"),transform(2)},
     // PbrModelChunk_GBuffer Debug
-    {2,false,9004,sha("519271467c4b3d153e06ccbc1bb000655a15b6d186dd9910e36a72158d8c9796"),0,{},0,{},28872,sha("4c66ff0f347f86368c89bf729282ba68a5d226cacc0021706b47009a770cb36a"),transform(2)},
+    {2,false,9004,sha("1997cd02a3d2c65f247e3499cf8724eb6d2ca33774bc8fc7b3593641853f4d18"),0,{},0,{},29180,sha("72c089ec21498539c58e3e0d5232f299bc0ca6e8a72eb0c6e4f691ee75e37002"),transform(2)},
     // Terrain_Visibility_Chunklets default
     {2,false,35200,sha("dc1b3a77be743a3bae9422d76d1f4c5f195405b851d3211eab6cdd70b7ed4dac"),0,{},0,{},3696,sha("8f31a706d837f9c14acd2ba51d1325631e1e1a96961cab3acd4b27db0de293b0"),chunklet(3)},
     // Terrain_Visibility_Tessellated_Chunklets default
@@ -105,7 +107,7 @@ constexpr SceneContract scene_contracts[]={
     // VfxCpuDrawcall_GBuffer default
     {2,false,10300,sha("fbbb54eadc4cef16be69242b4e4438fb8afe8a5d0406c64f172f4b34891ba05e"),0,{},0,{},28832,sha("cedb7ba1ebbcbad717450ce18c7ffeaa1fd0d2d0d933dabab6b5b732ea2f070d"),{NativeBodyCoverageKind::vfx,NativeClipKind::none,0,0,0}},
     // BrickRenderer_Visibility default
-    {2,false,7240,sha("3f7bd63a07948c1627c487a059b1011ca1c1b9d40cfc951c3a45f2d0d39ef2dd"),0,{},0,{},9984,sha("489d5ad453c1e0a61c3060d8622465f0e33b4f902f7b30af9b33827e0fbeae51"),{NativeBodyCoverageKind::brick,NativeClipKind::none,0,0,0}},
+    {2,false,7036,sha("45e28327a040ad55782dccb10f39a06eaa9e7e2a303e39bfebe0e5dd3976433f"),0,{},0,{},9852,sha("0877183aeb0349fc4f88d10db4bc6c467266db81b679d2b727fcbacdc5c73a7e"),{NativeBodyCoverageKind::brick,NativeClipKind::none,0,0,0}},
     // BrickRenderer_Visibility Debug
-    {2,false,7240,sha("3f7bd63a07948c1627c487a059b1011ca1c1b9d40cfc951c3a45f2d0d39ef2dd"),0,{},0,{},10608,sha("793c47f16f40edf85731fdd561b8f33fef399327ae071241dc62b18eb940abd2"),{NativeBodyCoverageKind::brick,NativeClipKind::none,0,0,0}},
+    {2,false,7036,sha("45e28327a040ad55782dccb10f39a06eaa9e7e2a303e39bfebe0e5dd3976433f"),0,{},0,{},10476,sha("33429a05d0ef481b6aa67313c33f0981d1827906b11192a00c83ee6136183b1a"),{NativeBodyCoverageKind::brick,NativeClipKind::none,0,0,0}},
 };

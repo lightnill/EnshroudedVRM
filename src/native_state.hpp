@@ -66,6 +66,8 @@ struct NativeBoundState {
     std::vector<VkDescriptorSet> sets;
     std::vector<std::uint64_t> set_generations,set_versions;
     bool valid=false;
+    // Only populated by the compute observer whose caller restores these offsets.
+    std::vector<std::uint32_t> dynamic_offsets;
 };
 // Owned declaration facts only. Sampler objects/immutable-sampler state,
 // descriptor contents, resource use, execution and source leases are not described.
@@ -93,6 +95,7 @@ struct NativeBufferBinding {
     VkDescriptorSet set{};
     std::uint32_t binding=0;
     VkDescriptorBindingFlags declaration_flags=0;
+    std::uint32_t dynamic_offset=0; // Included in info.offset, retained for descriptor lifetime checks.
     explicit operator bool() const noexcept;
 };
 // Last forwarded dispatch domain only. Indirect GPU payload/group counts,
@@ -254,6 +257,9 @@ public:
     // Complete, current binding metadata even for a pipeline outside the
     // avatar rendering contract. This grants no body/ownership exemption.
     NativeBoundState observed_bound(VkCommandBuffer,VkPipelineBindPoint) const noexcept;
+    NativeBoundState observed_compute_bound_with_offsets(VkCommandBuffer) const noexcept;
+    NativeBufferBinding observed_compute_uniform(const NativeBoundState&,std::uint32_t set,std::uint32_t binding,
+        VkDeviceSize alignment) const noexcept;
     // Last observed classic pipeline binding with matching catalog lifetimes.
     // Independent of complete sets; grants no execution or scene authority.
     NativePipelineState observed_pipeline(VkCommandBuffer,VkPipelineBindPoint) const noexcept;

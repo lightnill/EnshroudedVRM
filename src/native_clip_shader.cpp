@@ -21,7 +21,7 @@ struct Contract {
     Word execution_model=0,position_pointer=0,inject_value_word=0;
 };
 constexpr Contract contracts[]={
-    {26060,6510,"a109d726a6c928a89eb9eaf15dc91c2ca2f84a1e663296fd375db09386537002",NativeClipKind::shadow,464,13,14,1001},
+    {26108,6522,"5e4566c7e6d902e968d363df2bf55cfca2c030dc0de8791a917c639c7c8c5399",NativeClipKind::shadow,464,13,14,1001},
     {26928,6721,"b03b19480b45cdde956cf36d1fe591d68465bda7dbe97b4a454477b5c2b2c86d",NativeClipKind::visibility,477,15,16,1031},
     {27376,6827,"a2491bcb6d0172e72a49c64ef2bae2b75e1f2ecf42cf28a2be64af408e9a5f89",NativeClipKind::visibility_alpha,485,17,18,1049},
     {48504,12091,"e68043b76b025782c798105809be0f3e30635a1fb73bcabdbccb6828dfed9f64",NativeClipKind::gbuffer,785,26,27,1836},

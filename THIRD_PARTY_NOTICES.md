@@ -38,7 +38,7 @@ Source: https://github.com/KhronosGroup/Vulkan-Headers
 ## Statically linked compiler/runtime components
 
 The loader and VRM runtime are built for x64 with Visual Studio 2022,
-MSVC toolset 14.44.35207 (compiler 19.44.35229.0) and Windows SDK 10.0.28000.0.
+MSVC toolset 14.44.35207 (compiler 19.44.35230.0 for the runtime and 19.44.35229.0 for the retained input loader) and Windows SDK 10.0.28000.0.
 The project uses the static Microsoft C/C++ runtime (/MT). Exact native hashes,
 tool identities and validation results are recorded in the separate build receipt.
 

@@ -337,7 +337,7 @@ void cs_prepare() {
        (control.shadow.x==0u&&control.shadow.y!=0u))return;
     [loop] for(uint view=0u;view<control.shadow.y;++view){
         const uint4 selected=control.shadowViews[view];
-        if((selected.x&15u)!=0u||any(selected.yzw!=0u)||!fits(selected.x,352u,arenaBytes))return;
+        if((selected.x&15u)!=0u||any(selected.yzw!=0u)||!fits(selected.x,368u,arenaBytes))return;
         [unroll] for(uint row=0u;row<4u;++row)
             if(!all(isfinite(asfloat(arena_uint4(selected.x+272u+row*16u)))))return;
     }
@@ -348,7 +348,7 @@ void cs_prepare() {
     uint indirectBytes,countBytes;
     indirectBuffer.GetDimensions(indirectBytes);countBuffer.GetDimensions(countBytes);
     const uint4 firstInfo=control.regions[0];
-    if(firstInfo.z==0u||firstInfo.z>1024u||firstInfo.w!=24u||((firstInfo.x|firstInfo.y)&3u)!=0u||
+    if(firstInfo.z==0u||firstInfo.z>16384u||firstInfo.w!=24u||((firstInfo.x|firstInfo.y)&3u)!=0u||
        !fits(firstInfo.y,4u,countBytes)||firstInfo.x>indirectBytes)return;
     const uint firstDrawCount=countBuffer.Load(firstInfo.y);
     if(firstDrawCount>firstInfo.z||
@@ -424,7 +424,7 @@ void cs_prepare() {
     bool member=false;uint scanned=0u;
     [loop] for(uint region=0u;region<regionCount;++region) {
         const uint4 info=control.regions[region];
-        if(info.z==0u||info.z>1024u||info.w!=24u||((info.x|info.y)&3u)!=0u||
+        if(info.z==0u||info.z>16384u||info.w!=24u||((info.x|info.y)&3u)!=0u||
            !fits(info.y,4u,countBytes)||info.x>indirectBytes)return;
         const uint drawCount=countBuffer.Load(info.y);
         if(drawCount>info.z)return;

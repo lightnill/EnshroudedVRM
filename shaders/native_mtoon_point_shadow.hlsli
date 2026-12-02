@@ -46,7 +46,7 @@ bool native_mtoon_point_shadow(NativeMToonPointShadowParameters parameters,ByteA
     uint width,height;atlas.GetDimensions(width,height);if(any(uint2(width,height)!=count*element))return false;
     const float normalBias=asfloat(parameters.words[4].x),depthBias=asfloat(parameters.words[4].y);
     float2 uv;float receiver;
-    if(!native_mtoon_shadow_receiver(position,normal,light.position,light.position-position,count,element,border,index,normalBias,depthBias,uv,receiver))return false;
+    if(!native_mtoon_shadow_receiver(position,normal,light.shadow_position,light.shadow_position-position,count,element,border,index,normalBias,depthBias,uv,receiver))return false;
     const float4 moments=atlas.SampleLevel(atlasSampler,uv,0);
     const float2 exponents=asfloat(parameters.words[3].xy);const float minimum=asfloat(parameters.words[3].z),bleed=asfloat(parameters.words[3].w);
     float value;if(!native_mtoon_evsm(moments,exponents,minimum,bleed,receiver,value))return false;

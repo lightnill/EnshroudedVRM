@@ -1,4 +1,5 @@
 #include "native_actor_basis.hlsli"
+#include "native_motion.hlsli"
 // Independently authored native opaque/masked outline coverage and auxiliary
 // outputs. Native MToon lighting/composition is a separate admitted consumer.
 // No expanded shadow caster. Resources/control belong to one retained draw.
@@ -104,7 +105,7 @@ NativeOutlineGBuffer ps_outline_gbuffer(NativeOutlineVertexOut input,bool front:
     output.base=float4(mtoonMaterial.outline.rgb,1);
     output.normal=float4(.5f*(folded.x+folded.y)+.5f,.5f*(folded.y-folded.x)+.5f,1,normal.z>0.f?2.f/3.f:0.f);
     output.params=uint4(0,0,0,(outlineNativeMaterial.instance.z&100u)|8u);output.emissive=0;
-    output.motion=input.previousUvW.z>0.f?input.previousUvW.xy/input.previousUvW.z-(input.position.xy*outlineFrame.screen.xy+outlineFrame.screen.zw):float2(0,0);
+    output.motion=evrm_native_motion(input.previousUvW,input.position.xy*outlineFrame.screen.xy+outlineFrame.screen.zw);
     output.instance=(outlineNativeMaterial.instance.y&255u)!=0u?1.f:0.f;
     NativeMToonVisibilityUniform identity={outlineDraw.domain.x,outlineDraw.domain.y,outlineDraw.domain.z,outlineDraw.domain.w};
     native_mtoon_record_surface(outlineIdentity,identity,input.position,primitive,front,true);

@@ -1,4 +1,5 @@
 #include "native_actor_basis.hlsli"
+#include "native_motion.hlsli"
 // Original native-format output contract for the independent offscreen proof.
 // Row vectors below multiply column positions with dot(row, float4(position,1)).
 // Both passes use this same current raster transform and final clip-Y flip.
@@ -216,7 +217,7 @@ GBufferOut ps_gbuffer(VertexOut input,bool frontFace:SV_IsFrontFace
 #else
     o.emissive=pack_rgb9e5(material.emissive.rgb);
 #endif
-    o.motion=history?input.previousUvW.xy/input.previousUvW.z-(input.position.xy*frame.screen.xy+frame.screen.zw):float2(0,0);
+    o.motion=evrm_native_motion(input.previousUvW,input.position.xy*frame.screen.xy+frame.screen.zw);
     o.instance=(material.instance.y&255u)!=0?1.f:0.f;
     // Diagnostic only: retain all geometry/alpha/auxiliary outputs while
     // separating texture/post processing from diffuse/specular scene lighting.

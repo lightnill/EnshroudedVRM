@@ -304,6 +304,7 @@ static void share_player_volume(Bundle& target,const Bundle& source) {
     if(!source.snapshot_attempted)return;
     if(target.snapshot_attempted&&target.volume_snapshot!=source.volume_snapshot){target.invalid=true;return;}
     target.volume_snapshot=source.volume_snapshot;target.volume_storage=source.volume_storage;target.volume_allocations=source.volume_allocations;
+    target.volume_uniform=source.volume_uniform;
     target.volume_bound=source.volume_bound;target.volume_restore=source.volume_restore;target.snapshot_attempted=source.snapshot_attempted;
     target.snapshot_recorded=source.snapshot_recorded;target.snapshot_decline=source.snapshot_decline;target.snapshot_extent=source.snapshot_extent;
     target.snapshot_dispatch=source.snapshot_dispatch;target.snapshot_decline_bound=source.snapshot_decline_bound;

@@ -168,8 +168,9 @@ try {
     if ((Get-FileHash -LiteralPath $taskVoiceSdk -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'f20e7bcb50f1591e1c4fdf5fb16ceda876ec599c1731fd857779b977b4e585b7') { throw 'Official voice detector pin mismatch' }
     Copy-Item -LiteralPath $taskVoiceSdk -Destination (Join-Path $OutputDirectory 'OVRLipSync.dll') -Force
     Copy-Item -LiteralPath (Join-Path $taskProjectRoot 'enshrouded_vrm_layer.json') -Destination $OutputDirectory -Force
-    & $taskPython 'portable/bootstrap/build_input_bootstrap.py' $taskProjectRoot (Join-Path $OutputDirectory 'bootstrap') $CompilerDirectory
-    if ($LASTEXITCODE -ne 0) { throw 'Input loader compilation failed.' }
+    $taskBootstrapOutput = Join-Path $OutputDirectory 'bootstrap'
+    New-Item -ItemType Directory -Path $taskBootstrapOutput -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $taskInputs 'dinput8.dll') -Destination (Join-Path $taskBootstrapOutput 'dinput8.dll')
 } finally {
     $env:PATH = $taskSavedPath
     $env:INCLUDE = $taskSavedInclude

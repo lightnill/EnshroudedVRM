@@ -24,8 +24,13 @@ struct NativeOitView {
 };
 enum class NativeOitShader { unsupported, unlit, lit_diffuse, lit_shaded };
 enum class NativeVolumeProducer { unsupported, populate, in_scatter, integrate };
-// Exact compute identity only; no dispatch, descriptor or lifetime proof.
-NativeVolumeProducer native_volume_producer(std::uint32_t,const std::array<std::uint8_t,32>&) noexcept;
+enum class NativePopulateWrites { unknown, inside_output_size, full_dispatch };
+struct NativeVolumeProducerContract {
+    NativeVolumeProducer stage=NativeVolumeProducer::unsupported;
+    NativePopulateWrites populate_writes=NativePopulateWrites::unknown;
+};
+// Static shader evidence. Descriptor contents and dispatch coverage require independent observation.
+NativeVolumeProducerContract native_volume_producer(std::uint32_t,const std::array<std::uint8_t,32>&) noexcept;
 NativeOitShader native_oit_late_shader(const NativePipelineState&) noexcept;
 bool native_oit_pipeline_contract(const VkGraphicsPipelineCreateInfo&) noexcept;
 bool native_oit_final_pass(const VkRenderingInfo&,const std::array<NativeOitView,5>&,

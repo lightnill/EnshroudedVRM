@@ -1,10 +1,9 @@
 #pragma once
 namespace evrm {
-// Exact game-relative player payload. Manifest itself is deliberately separate.
+// Game-relative files required and verified at startup.
 inline constexpr const char* standalone_package_members[] = {
     "dinput8.dll",
     "EnshroudedVRM/Avatars/README.txt",
-    "@BUNDLED_AVATAR_MEMBER@",
     "EnshroudedVRM/BUILD-INFO.json",
     "EnshroudedVRM/Compatibility/catalog.json",
     "EnshroudedVRM/Compatibility/profile.json",

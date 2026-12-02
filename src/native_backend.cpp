@@ -282,6 +282,7 @@ struct Bundle {
     std::shared_ptr<NativePlayerCommitBatch> common_commit;
     bool pass_drawn=false;std::size_t shadow_view_start=0;
     std::array<NativeStorageImageBinding,2> volume_storage;
+    NativeBufferBinding volume_uniform;
     std::array<NativeImageAllocationBinding,2> volume_allocations;
     NativeBoundState volume_bound;
     struct LateWitness {NativeBoundState bound;NativeBufferBinding constants,forward;std::array<NativeSampledImageBinding,2> images;};
@@ -1102,7 +1103,7 @@ struct NativeBackend::Impl {
             if(!replacement||!transparency_output_ready||!direct||!x||!y||!z||!r.bundle||r.bundle->invalid||
                r.tainted||!r.eligible||(!r.transparency.selected&&transparency_selection_attempts>=3))return;
             const auto bound=metadata.observed_bound(command,VK_PIPELINE_BIND_POINT_COMPUTE);if(!bound.valid)return;
-            const auto kind=native_volume_producer(bound.pipeline.compute_bytes,bound.pipeline.compute_digest);
+            const auto kind=native_volume_producer(bound.pipeline.compute_bytes,bound.pipeline.compute_digest).stage;
             if(kind==NativeVolumeProducer::unsupported)return;
             if(!r.transparency.selected){
                 if(kind!=NativeVolumeProducer::populate)return;
@@ -1789,7 +1790,7 @@ struct NativeBackend::Impl {
            !source_current(instances)||!memory.valid(instances.info.buffer,0,instances.size)||
            !culled||!(culled.usage&VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)||culled.info.range==VK_WHOLE_SIZE||culled.info.range%8||!source_current(culled)||
            !source||!(source.usage&VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)||!source_current(source)||
-           source.info.buffer!=b.arena.info.buffer||source.generation!=b.arena.generation||source.size!=b.arena.size||source.info.range==VK_WHOLE_SIZE||source.info.range<352||
+           source.info.buffer!=b.arena.info.buffer||source.generation!=b.arena.generation||source.size!=b.arena.size||source.info.range==VK_WHOLE_SIZE||source.info.range<368||
            source.info.offset>UINT32_MAX||source.info.offset>source.size||source.info.range>source.size-source.info.offset||
            !limits.minUniformBufferOffsetAlignment||source.info.offset%limits.minUniformBufferOffsetAlignment||!shadow_raster_current(r,raster)||
            b.shadow_probe_draws>=128||b.sources.size()>2044){b.invalid=true;
@@ -1814,7 +1815,7 @@ struct NativeBackend::Impl {
             Bundle::ShadowView view;view.source=source;view.depth=r.shadow_depth;view.raster=raster;view.area=r.shadow_area;
             VkDescriptorSetAllocateInfo allocation{};allocation.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;allocation.descriptorPool=b.shadow_pool;allocation.descriptorSetCount=1;allocation.pSetLayouts=&shadow_set;
             checked(function<PFN_vkAllocateDescriptorSets>("vkAllocateDescriptorSets")(context.device,&allocation,&view.set),"Native shadow view descriptor");
-            const VkDescriptorBufferInfo buffer{source.info.buffer,source.info.offset,352};VkWriteDescriptorSet write{};write.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;write.dstSet=view.set;write.descriptorCount=1;write.descriptorType=VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;write.pBufferInfo=&buffer;
+            const VkDescriptorBufferInfo buffer{source.info.buffer,source.info.offset,368};VkWriteDescriptorSet write{};write.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;write.dstSet=view.set;write.descriptorCount=1;write.descriptorType=VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;write.pBufferInfo=&buffer;
             // The source/backing guard stays held until this private immutable set is written.
             function<PFN_vkUpdateDescriptorSets>("vkUpdateDescriptorSets")(context.device,1,&write,0,nullptr);
             b.graphics_restore.push_back(restore);b.shadow_views.push_back(view);
@@ -1847,7 +1848,7 @@ struct NativeBackend::Impl {
         const auto source=metadata.observed_buffer_binding(state,1,4),culled=metadata.observed_buffer_binding(state,2,5);const auto restore=compatible(state);
         if(!state.pipeline.shadow_compatible||!restore||!b.clip_set||!b.common_bits||!b.common_gate||!source_current(instances)||!memory.valid(instances.info.buffer,0,instances.size)||
             !source||!(source.usage&VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)||!source_current(source)||source.info.buffer!=b.arena.info.buffer||source.generation!=b.arena.generation||source.size!=b.arena.size||
-            source.info.range==VK_WHOLE_SIZE||source.info.range<352||source.info.offset>UINT32_MAX||source.info.offset>source.size||source.info.range>source.size-source.info.offset||
+            source.info.range==VK_WHOLE_SIZE||source.info.range<368||source.info.offset>UINT32_MAX||source.info.offset>source.size||source.info.range>source.size-source.info.offset||
             !limits.minUniformBufferOffsetAlignment||source.info.offset%limits.minUniformBufferOffsetAlignment||!shadow_raster_current(r,metadata.raster(command))||
             !culled||!(culled.usage&VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)||culled.info.range==VK_WHOLE_SIZE||culled.info.range%8||!source_current(culled)||b.common_shadow_clips>=128||b.sources.size()>2044){r.tainted=true;return;}
         bool known=false;for(const auto& depth:b.common_shadow_depths)known=known||same_image(depth,r.shadow_depth);
@@ -2255,8 +2256,20 @@ void NativeBackend::render_current(VkCommandBuffer command)noexcept {
             const auto instances=impl->metadata.buffer_binding(bound,2,4),culled=impl->metadata.buffer_binding(bound,2,5);
             if(!same_binding(b.instances,instances)||!same_binding(b.culled,culled)){b.invalid=true;return;}
             b.sources.push_back(instances);b.sources.push_back(culled);
-            const auto i=b.data.permit[3];if(i>=32||r.first_indirect!=b.indirect.info.buffer||r.first_count!=b.counts.info.buffer||r.first_offset>UINT32_MAX||r.first_count_offset>UINT32_MAX||r.first_stride!=24||r.first_max>1024||!r.first_max)b.invalid=true;
-            else{b.data.regions[i][0]=static_cast<uint32_t>(r.first_offset);b.data.regions[i][1]=static_cast<uint32_t>(r.first_count_offset);b.data.regions[i][2]=r.first_max;b.data.regions[i][3]=24;++b.data.permit[3];}
+            const auto i=b.data.permit[3];
+            const bool indirect_matches=r.first_indirect==b.indirect.info.buffer;
+            const bool count_matches=r.first_count==b.counts.info.buffer;
+            if(i>=32||!indirect_matches||!count_matches||r.first_offset>UINT32_MAX||
+               r.first_count_offset>UINT32_MAX||r.first_stride!=24||r.first_max>16384||!r.first_max){
+                b.invalid=true;
+                static std::once_flag region_decline_notice;
+                std::call_once(region_decline_notice,[&]{log_event_lazy([&]{
+                    return "native-replacement.indirect-region-declined i="+std::to_string(i)+
+                        " stride="+std::to_string(r.first_stride)+" max="+std::to_string(r.first_max)+
+                        " offset="+std::to_string(r.first_offset)+" count_offset="+std::to_string(r.first_count_offset)+
+                        " indirect-buffer-match="+std::to_string(indirect_matches)+" count-buffer-match="+std::to_string(count_matches);
+                });});
+            }else{b.data.regions[i][0]=static_cast<uint32_t>(r.first_offset);b.data.regions[i][1]=static_cast<uint32_t>(r.first_count_offset);b.data.regions[i][2]=r.first_max;b.data.regions[i][3]=24;++b.data.permit[3];}
             r.first_indirect={};r.first_count={};
         }
         if(r.pass_drawn)return;
@@ -2297,7 +2310,7 @@ void NativeBackend::dispatch(VkCommandBuffer command,bool capture_owner,std::uin
             else r.mtoon_profile_family=observed_family;
         }
         if(debug_report_sources_pending())try{const auto bound=impl->metadata.observed_bound(command,VK_PIPELINE_BIND_POINT_COMPUTE);
-            if(bound.valid&&native_volume_producer(bound.pipeline.compute_bytes,bound.pipeline.compute_digest)==NativeVolumeProducer::populate){
+            if(bound.valid&&native_volume_producer(bound.pipeline.compute_bytes,bound.pipeline.compute_digest).stage==NativeVolumeProducer::populate){
                 const auto sampled=impl->metadata.observed_sampled_image_binding(bound,2,3);const auto storage=impl->metadata.observed_storage_image_binding(bound,2,3);
                 if(sampled||storage){const auto& view=sampled?sampled.view:storage.view;debug_report_observe_lighting({view.extent.width,view.extent.height,view.extent.depth});}}
         }catch(...){} // Diagnostic observations cannot change the native permit.

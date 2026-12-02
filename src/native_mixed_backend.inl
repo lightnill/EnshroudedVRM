@@ -7,7 +7,7 @@
         if(!replacement||!image_memory||!limits.minUniformBufferOffsetAlignment||
            native_oit_constants_offset%limits.minUniformBufferOffsetAlignment||
            native_oit_forward_offset%limits.minUniformBufferOffsetAlignment||
-           limits.maxStorageBufferRange<native_oit_prepared_bytes||limits.maxUniformBufferRange<2320||
+           limits.maxStorageBufferRange<native_oit_prepared_bytes||limits.maxUniformBufferRange<NativeVolumeSnapshot::populate_parameters_bytes||
            limits.maxPerStageDescriptorSampledImages<3||limits.maxDescriptorSetSampledImages<3||
            limits.maxPerStageDescriptorSamplers<2||limits.maxDescriptorSetSamplers<2)
             throw std::runtime_error("Mixed native limits unsupported");
@@ -54,6 +54,9 @@
     }
     bool volume_metadata_current(const Bundle& b) const {
         if(!image_memory)return false;
+        const auto parameters=metadata.observed_compute_uniform(b.volume_bound,2,0,limits.minUniformBufferOffsetAlignment);
+        if(!same_binding(parameters,b.volume_uniform)||!metadata.live(b.volume_uniform)||
+           !memory.valid(parameters.info.buffer,parameters.info.offset,NativeVolumeSnapshot::populate_parameters_bytes))return false;
         for(unsigned i=0;i<2;++i){const auto& storage=b.volume_storage[i];
             const auto now=metadata.observed_storage_image_binding(b.volume_bound,2,3+i);
             if(!metadata.live(storage)||!now||now.info.imageView!=storage.info.imageView||
@@ -82,21 +85,22 @@
         for(const auto& c:b.oit_colors)if(!same_image(c,metadata.attachment_view(c.view)))return false;
         return true;
     }
-    std::shared_ptr<NativeVolumeSnapshot> allocate_volume_snapshot(const std::array<NativeVolumeSnapshotSource,2>& sources) noexcept {
+    std::shared_ptr<NativeVolumeSnapshot> allocate_volume_snapshot(const std::array<NativeVolumeSnapshotSource,2>& sources,const VkDescriptorBufferInfo& parameters) noexcept {
         // Construction owns only private resources and records no commands.
         // Its failure may withdraw this actor without tainting the shared view.
         // Reuse holds only retired private storage and the source-free program;
         // every snapshot still validates its sources and records its own copy.
         try{if(!snapshot_reuse){snapshot_reuse=std::make_shared<NativeVolumeSnapshotReuse>(&context.uncertain);snapshot_reuse->retain(private_reuse_enabled);}
-            return std::make_shared<NativeVolumeSnapshot>(context.device,context.get,sources,snapshot_caps,snapshot_words.data(),snapshot_words.size(),snapshot_reuse);}
+            return std::make_shared<NativeVolumeSnapshot>(context.device,context.get,sources,parameters,snapshot_caps,snapshot_words.data(),snapshot_words.size(),snapshot_reuse);}
         catch(...){return {};}
     }
     void mixed_dispatch(Recording& r,VkCommandBuffer command,bool direct,unsigned x,unsigned y,unsigned z) {
         if(!r.bundle||!r.bundle->material_plan.mixed)return;
         auto& b=*r.bundle;
-        const auto bound=metadata.observed_bound(command,VK_PIPELINE_BIND_POINT_COMPUTE);
+        const auto bound=metadata.observed_compute_bound_with_offsets(command);
         if(!bound.valid){b.invalid=true;b.snapshot_decline="compute-observation";mixed_notice("mixed compute observation unavailable","mixed-compute-unavailable");return;}
-        if(native_volume_producer(bound.pipeline.compute_bytes,bound.pipeline.compute_digest)!=NativeVolumeProducer::populate)return;
+        const auto producer=native_volume_producer(bound.pipeline.compute_bytes,bound.pipeline.compute_digest);
+        if(producer.stage!=NativeVolumeProducer::populate)return;
         b.snapshot_dispatch={x,y,z};
         if(b.snapshot_attempted){b.invalid=true;b.snapshot_decline="duplicate-populate";mixed_notice("mixed duplicate Populate declined","mixed-duplicate-populate");return;}
         b.snapshot_attempted=true;
@@ -104,6 +108,16 @@
             b.invalid=true;b.snapshot_decline=stage;b.snapshot_decline_binding=binding;b.snapshot_decline_image=image;
             b.snapshot_decline_bound=bound;mixed_notice("mixed Populate snapshot prerequisites declined","mixed-snapshot-declined");};
         if(!direct||!x||!y||!z||!r.eligible||r.tainted||b.invalid||context.uncertain||r.pass_active){decline("recording");return;}
+        if(producer.populate_writes!=NativePopulateWrites::inside_output_size){decline("populate-abi");return;}
+        // Bind the same byte range the game read. The snapshot shader reads
+        // outputSize on the GPU, including when the game buffer is device-local.
+        b.volume_uniform=metadata.observed_compute_uniform(bound,2,0,limits.minUniformBufferOffsetAlignment);
+        const auto& uniform=b.volume_uniform;
+        constexpr auto bytes=NativeVolumeSnapshot::populate_parameters_bytes;
+        if(!uniform||!(uniform.usage&VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)||uniform.info.range<bytes||
+           uniform.info.range>limits.maxUniformBufferRange||!metadata.live(uniform)||
+           !memory.valid(uniform.info.buffer,uniform.info.offset,bytes)){decline("populate-uniform",0);return;}
+        const VkDescriptorBufferInfo parameters{uniform.info.buffer,uniform.info.offset,bytes};
         const auto restore=compatible(bound);if(!restore){decline("compute-restore");return;}
         std::array<NativeVolumeSnapshotSource,2> sources{};
         for(unsigned i=0;i<2;++i){auto storage=metadata.observed_storage_image_binding(bound,2,3+i);
@@ -125,7 +139,7 @@
         // Constructor validates formats, equal extents, capability/size budgets
         // and allocates every private resource before any private command.
         b.snapshot_decline="snapshot-construction";
-        auto snapshot=allocate_volume_snapshot(sources);
+        auto snapshot=allocate_volume_snapshot(sources,parameters);
         if(!snapshot){decline("snapshot-construction");return;}
         b.snapshot_decline="none";
         b.volume_bound=bound;b.volume_restore=restore;b.volume_snapshot=std::move(snapshot);
@@ -133,8 +147,9 @@
         // Retain before recording; a failed recording cannot destroy resources
         // still referenced by this original primary.
         // NativeState accepts complete bound states with at most 32 descriptor sets.
-        if(!b.volume_snapshot->record(command,bound.pipeline.pipeline,restore->handle,static_cast<std::uint32_t>(bound.sets.size()),bound.sets.data(),x,y,z)){decline("snapshot-record");return;}
-        b.snapshot_recorded=true;mixed_notice("mixed immediate full-Populate owned snapshot recorded","mixed-snapshot-ready");
+        if(!b.volume_snapshot->record(command,bound.pipeline.pipeline,restore->handle,static_cast<std::uint32_t>(bound.sets.size()),bound.sets.data(),x,y,z,
+            static_cast<std::uint32_t>(bound.dynamic_offsets.size()),bound.dynamic_offsets.data())){decline("snapshot-record");return;}
+        b.snapshot_recorded=true;mixed_notice("mixed bounded Populate snapshot recorded","mixed-snapshot-ready");
     }
     void mixed_rendering(Recording& r,const VkRenderingInfo& info) {
         if(r.pass.supported&&r.pass.kind==NativePipelineKind::gbuffer){r.mixed_gbuffer_depth=metadata.attachment_view(r.pass.depth);r.mixed_gbuffer_extent=r.pass.extent;}

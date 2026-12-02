@@ -41,6 +41,7 @@ namespace o=p::ownerLayout;
 namespace e=p::ecsReadLayout;
 namespace s=p::serviceLayout;
 using U=std::uint64_t;
+constexpr U render_scene_model_manager_offset=0xA0;
 using Bytes=std::vector<std::uint8_t>;
 using Phase=NativeOwnerObservationPhase;
 using Location=NativeOwnerFailureLocation;
@@ -227,7 +228,7 @@ void owners(Reader& m,const NativeOwnerImage& image,NativeOwnerCandidate& c){
 }
 Bytes entity_equipment(Reader& m,const std::vector<Registration>& registrations,NativeOwnerCandidate& c,bool allow_absent=false,bool* absent=nullptr){
     auto selected=[&](const char* name)->const Registration&{auto it=std::find_if(registrations.begin(),registrations.end(),[&](const auto& r){return r.storage.name==name;});need(it!=registrations.end()&&it->storage.structure,"selected reflected runtime struct missing");return *it;};
-    const auto& input=selected("keen::ecs::ClientPlayerInput");const auto& equipment=selected("keen::ecs::RenderEquipment");need(input.size==1536&&equipment.size==788,"selected registration size mismatch");c.input_registration=input.index;c.equipment_registration=equipment.index;
+    const auto& input=selected("keen::ecs::ClientPlayerInput");const auto& equipment=selected("keen::ecs::RenderEquipment");need(input.size==1544&&equipment.size==788,"selected registration size mismatch");c.input_registration=input.index;c.equipment_registration=equipment.index;
     U capacity=m.scalar(c.entity_manager+e::entityManagerCount);need(capacity&&capacity<=e::maximumEntities&&!(capacity&(capacity-1)),"invalid entity table capacity");U table=m.scalar(c.entity_manager+e::entityManagerTable),occupancy=m.scalar(c.entity_manager+e::entityManagerOccupancy),keys=m.scalar(c.entity_manager+e::entityManagerKeys);
     need(range(table,mul(capacity,8))&&range(keys,mul(capacity,4))&&range(occupancy,((capacity+63)/64)*8),"invalid entity map ranges");
     // The original local-player predicate3bb660 compares the entity ID with
@@ -248,9 +249,9 @@ Bytes entity_equipment(Reader& m,const std::vector<Registration>& registrations,
     need(range(c.entity_layout,1)&&range(c.entity_storage,1)&&c.entity_row<=1u<<24,"invalid selected entity layout/storage/row");
     const U bit_size=((registrations.size()+63)/64)*8;need(bit_size<=e::componentOffsets&&registrations.size()*2<=e::componentStrides-e::componentOffsets,"component layout arrays overlap");
     const auto presence=m.span(c.entity_layout,bit_size);need((presence[input.index/8]>>(input.index%8))&1,"local selector entity has no ClientPlayerInput");
-    if(c.account){const auto& state=selected("keen::ecs::PlayerState");need(state.size==96&&((presence[state.index/8]>>(state.index%8))&1),"selected actor has no PlayerState");
+    if(c.account){const auto& state=selected("keen::ecs::PlayerState");need(state.size==104&&((presence[state.index/8]>>(state.index%8))&1),"selected actor has no PlayerState");
         const U offset=m.scalar<std::uint16_t>(add(c.entity_layout,e::componentOffsets+state.index*2)),stride=m.scalar<std::uint16_t>(add(c.entity_layout,e::componentStrides+state.index*2));
-        need(stride==96&&range(add(add(c.entity_storage,offset),mul(c.entity_row,stride)),stride),"selected PlayerState stride/address mismatch");}
+        need(stride==104&&range(add(add(c.entity_storage,offset),mul(c.entity_row,stride)),stride),"selected PlayerState stride/address mismatch");}
     m.phase(Phase::equipment);
     need((presence[equipment.index/8]>>(equipment.index%8))&1,"RenderEquipment absent on local entity");
     for(const auto* entry:{&input,&equipment}){U offset=m.scalar<std::uint16_t>(add(c.entity_layout,e::componentOffsets+entry->index*2));U stride=m.scalar<std::uint16_t>(add(c.entity_layout,e::componentStrides+entry->index*2));need(stride==entry->size&&stride,"selected runtime component stride mismatch");U address=add(add(c.entity_storage,offset),mul(c.entity_row,stride));need(range(address,stride),"selected component address out of bounds");if(entry==&equipment)c.equipment=address;}
@@ -274,15 +275,15 @@ void service_owners(Reader& m,Image& image,NativeOwnerCandidate& candidate,bool 
     for(U slot=0;slot<capacity;++slot)if(bit(slot)){U index=get<std::uint16_t>(valuedata,slot*2);auto hash=get<std::uint32_t>(keydata,slot*4);need(index<count&&seen_indices.insert(index).second&&seen_keys.insert(hash).second&&hashes[index]==hash,"service map record disagreement");}
     for(unsigned i=0;i<required_count;++i){U slot=fnv(required[i])&(capacity-1);bool found=false;
         for(U probe=0;probe<capacity;++probe){need(bit(slot),"owner service outside original hash probe chain");if(get<std::uint32_t>(keydata,slot*4)==fnv(required[i])){need(get<std::uint16_t>(valuedata,slot*2)==selected[i],"owner service map selector mismatch");found=true;break;}slot=(slot+1)&(capacity-1);}need(found,"service hash probe bound exceeded");
-        const U row=add(rows,mul(selected[i],s::recordStride));resolved[i]=m.scalar(add(row,s::recordNormalPointerOffset));need(range(resolved[i],i?8:0xA0)&&m.scalar(add(row,s::recordAlternatePointerOffset))==resolved[i],"owner service normal/alternate pointer mismatch");}
+        const U row=add(rows,mul(selected[i],s::recordStride));resolved[i]=m.scalar(add(row,s::recordNormalPointerOffset));need(range(resolved[i],i?8:render_scene_model_manager_offset+sizeof(U))&&m.scalar(add(row,s::recordAlternatePointerOffset))==resolved[i],"owner service normal/alternate pointer mismatch");}
     const char* equipment_services[]={"BasicPlayerInfos","CharacterPresetRegistry","ColorGradientRegistry","MaterialFeedbackRegistry","g38_items::ItemRegistry","RenderScene"};
     const char* hide_services[]={"LocalPlayerCamera","LocalPlayerData"};
     const char* ui_services[]={"BasicPlayerInfos","CharacterPresetRegistry","LocalPlayerData","g38_items::ItemRegistry","G38UiPlayData"};
     struct System {U descriptor,function;const char* name;const char* const* names;unsigned reads,writes,ordinal,owner;};
     const System contracts[]={
-        {0x1dfe7e0,0x3892c0,"render_equipment_models_ag2",equipment_services,5,1,5,0},
-        {0x1dfe0f0,0x388d00,"local_player_hide",hide_services,2,0,1,1},
-        {0x1dfe340,0x388e60,"local_player_ui_render_setup",ui_services,4,1,2,1}};
+        {0x1e3ca40,0x38db10,"render_equipment_models_ag2",equipment_services,5,1,5,0},
+        {0x1e3c350,0x38d550,"local_player_hide",hide_services,2,0,1,1},
+        {0x1e3c5a0,0x38d6b0,"local_player_ui_render_setup",ui_services,4,1,2,1}};
     for(const auto& contract:contracts){const U descriptor=add(image.image.base,contract.descriptor),function=add(image.image.base,contract.function);
         need(image.inside(descriptor,0xC0)&&image.code(function),"system metadata/function outside pinned image");const auto desc=m.span(descriptor,0xC0);
         need(image.text(get<U>(desc,0),get<U>(desc,8),128,true)==contract.name&&get<U>(desc,16)==function,"original system full name/function mismatch");
@@ -294,7 +295,7 @@ void service_owners(Reader& m,Image& image,NativeOwnerCandidate& candidate,bool 
     for(unsigned i=0;i<3;++i){const auto& contract=contracts[i];const U row=system_rows[i];need(row,"original owner system missing");need(m.scalar(add(row,0x28))==add(image.image.base,contract.function),"system function mismatch");
         need(m.scalar<std::uint8_t>(add(row,s::systemNormalCountOffset))==contract.reads+contract.writes&&m.scalar<std::uint8_t>(add(row,s::systemAlternateCountOffset))==contract.reads+contract.writes,"system service counts mismatch");
         for(U bindings:{s::systemNormalBindingsOffset,s::systemAlternateBindingsOffset})need(m.scalar(add(row,bindings+contract.ordinal*8))==resolved[contract.owner],"original owner service binding mismatch");}
-    constexpr std::uint8_t predicate[]={0x39,0x4a,0x04,0x0f,0x94,0xc0,0xc3};const U predicate_address=add(image.image.base,0x3bb740);need(image.code(predicate_address),"local predicate outside code");
+    constexpr std::uint8_t predicate[]={0x39,0x4a,0x04,0x0f,0x94,0xc0,0xc3};const U predicate_address=add(image.image.base,0x3c0810);need(image.code(predicate_address),"local predicate outside code");
     const auto code=m.span(predicate_address,sizeof predicate);need(std::memcmp(code.data(),predicate,sizeof predicate)==0,"original local predicate mismatch");
     candidate.render_scene=resolved[0];candidate.local_player_data=resolved[1];
     if(players){
@@ -317,12 +318,12 @@ void model_allocation(Reader& m,Image& image,const std::vector<std::uint32_t>& h
     // Current wrapper is exactly 12 bytes: pointer owner + low-flag-free index.
     auto wrapper=m.span(add(c.writer,8),12);U owner=get<U>(wrapper,0);auto index=get<std::uint32_t>(wrapper,8);need(index<=65535&&range(owner,0x290),"current writer resource wrapper invalid");
     U table=m.scalar(add(owner,0x268)),count=m.scalar(add(owner,0x270)),dims=m.scalar(add(owner,0x280)),dimension_count=m.scalar(add(owner,0x288));need(count&&count<=65535&&dimension_count==count&&index<count&&range(table,count*8)&&range(dims,count*16),"resource table dimensions/bounds mismatch");
-    U device=m.scalar(add(owner,8));need(range(device,0x280),"resource GPU device invalid");U interface=m.scalar(add(device,0x278));need(range(interface,8),"GPU backend interface invalid");U vtable=m.scalar(interface);need(image.inside(add(image.image.base,0x1dc6cf0),0x68)&&vtable==add(image.image.base,0x1dc6cf0),"GPU backend vtable mismatch");
-    U thunk=m.scalar(add(vtable,0x60));need(thunk==add(image.image.base,0xfd3190)&&image.code(thunk),"GPU buffer constructor thunk mismatch");c.resource_object=m.scalar(add(table,U(index)*8));auto dimension=m.span(add(dims,U(index)*16),16),prefix=m.span(c.resource_object,32);U size=get<U>(prefix,8),buffer=get<U>(prefix,24);auto usage=get<std::uint32_t>(prefix,16);
+    U device=m.scalar(add(owner,8));need(range(device,0x280),"resource GPU device invalid");U interface=m.scalar(add(device,0x278));need(range(interface,8),"GPU backend interface invalid");U vtable=m.scalar(interface);need(image.inside(add(image.image.base,0x1e043a0),0x68)&&vtable==add(image.image.base,0x1e043a0),"GPU backend vtable mismatch");
+    U thunk=m.scalar(add(vtable,0x60));need(thunk==add(image.image.base,0xff67b0)&&image.code(thunk),"GPU buffer constructor thunk mismatch");c.resource_object=m.scalar(add(table,U(index)*8));auto dimension=m.span(add(dims,U(index)*16),16),prefix=m.span(c.resource_object,32);U size=get<U>(prefix,8),buffer=get<U>(prefix,24);auto usage=get<std::uint32_t>(prefix,16);
     need(get<std::uint32_t>(prefix,0)==0x50001,"native buffer object tag mismatch");need(size==total&&size==get<U>(dimension,0)&&usage==0x13&&usage==get<std::uint32_t>(dimension,8),"native buffer size/usage mismatch");need(buffer,"native buffer is zero");c.native_buffer=buffer;c.native_buffer_bytes=size;
 }
 void models_and_buffer(Reader& m,Image& image,const Bytes& equipment,NativeOwnerCandidate& c){
-    c.model_manager=m.scalar(add(c.render_scene,0x98));
+    c.model_manager=m.scalar(add(c.render_scene,render_scene_model_manager_offset));
     std::vector<std::uint32_t> handles;handles.reserve(24);
     for(unsigned slot=0;slot<24;++slot)handles.push_back(get<std::uint32_t>(equipment,slot*4));
     model_allocation(m,image,handles,c);
@@ -363,13 +364,13 @@ bool capture_native_character_preview_owner(const NativeOwnerMemory& memory,cons
         need(m.scalar(c.controller+o::controllerClientBackPointerOffset)==c.client,"preview controller backpointer mismatch");
         allocation.root=c.root;allocation.client=c.client;allocation.controller=c.controller;
         allocation.main=m.scalar(c.controller+o::controllerMainOwnerOffset);
-        need(range(allocation.main,0x466b08),"preview has no current local world");
+        need(range(allocation.main,0x46a118),"preview has no current local world");
         // Exact-image player Character callbacks use this Main-owned
         // renderer. It owns its own manager, not the gameplay RenderEquipment.
-        c.renderer=m.scalar(allocation.main+0x466b00);
+        c.renderer=m.scalar(allocation.main+0x46a110);
         allocation.render_scene=m.scalar(add(c.renderer,0x20));
-        // The original scene accessor forwards through its +0x98 manager.
-        allocation.model_manager=m.scalar(add(allocation.render_scene,0x98));
+        // The original scene accessor forwards through its model manager.
+        allocation.model_manager=m.scalar(add(allocation.render_scene,render_scene_model_manager_offset));
         const U body=m.scalar(add(c.renderer,0x58)),count=m.scalar(add(c.renderer,0x60)),capacity=m.scalar(add(c.renderer,0x68));
         need(count<=capacity&&capacity&&capacity<=64&&range(body,mul(capacity,4)),"preview body allocation invalid");
         std::vector<std::uint32_t> handles;handles.reserve(112);
@@ -472,7 +473,7 @@ void player_candidate_metadata(const NativeOwnerCandidate& c){
     const auto offset=guarded_value<std::uint16_t>(c,add(c.entity_layout,e::componentOffsets+U(c.equipment_registration)*2));
     const auto stride=guarded_value<std::uint16_t>(c,add(c.entity_layout,e::componentStrides+U(c.equipment_registration)*2));
     need(stride==788&&c.equipment==add(add(c.entity_storage,offset),mul(c.entity_row,stride)),"player equipment metadata mismatch");
-    need(guarded_value<U>(c,add(c.render_scene,0x98))==c.model_manager&&guarded_value<U>(c,add(c.model_manager,0x948))==c.writer&&
+    need(guarded_value<U>(c,add(c.render_scene,render_scene_model_manager_offset))==c.model_manager&&guarded_value<U>(c,add(c.model_manager,0x948))==c.writer&&
         guarded_value<U>(c,add(c.model_manager,0x1d0))==c.instance_capacity&&
         guarded_value<std::uint32_t>(c,add(c.writer,0xc0))==c.instance_capacity&&guarded_value<std::uint32_t>(c,add(c.writer,0xc4))==c.instance_extra&&
         c.native_buffer_bytes==(U(c.instance_capacity)+c.instance_extra)*128&&
@@ -856,7 +857,7 @@ NativePlayerOwnerBatch NativeOwnerCache::capture_independent_players(const Nativ
             auto decoded=std::make_shared<NativeOwnerCachePrefix>();decoded->registrations=std::move(registrations);decoded->executable=std::move(loaded.executable);decoded->guard_count=shared.guards.size();player_decoded_=std::move(decoded);
         }
         const auto prefix_count=shared.guards.size();Image loaded_context(shared,prefix.image,*player_decoded_);
-        shared.phase(Phase::models);prefix.model_manager=shared.scalar(add(prefix.render_scene,0x98));model_allocation(shared,loaded_context,{},prefix,true);
+        shared.phase(Phase::models);prefix.model_manager=shared.scalar(add(prefix.render_scene,render_scene_model_manager_offset));model_allocation(shared,loaded_context,{},prefix,true);
         const auto context_count=shared.guards.size();shared.phase(Phase::census);
         const auto local=shared.scalar<std::uint32_t>(add(prefix.local_player_data,4));need(local&&local<=16,"explicit local actor selector absent or outside roster");
         std::vector<PlayerExclusion> ledger;std::set<U> accounts;std::set<std::uint32_t> connections;unsigned local_count=0;

@@ -17,9 +17,10 @@ bool local_standalone_path(const std::filesystem::path&,bool allow_missing=false
 enum class StandaloneReadPolicy { UniqueFile, ImmutablePackage };
 class StandaloneFile {
 public:
-    // ImmutablePackage permits manager hardlinks only at package-validation
-    // sites that check expected contents and retain this read lock. User state
-    // and diagnostic reads keep the unique-file default.
+    // ImmutablePackage permits hardlinks while retaining the checked path's
+    // read lock. Startup validates package contents. The Kiln input adapter
+    // verifies and pins the already-mapped provider at its expected path.
+    // User state and standalone diagnostic reads use UniqueFile.
     explicit StandaloneFile(const std::filesystem::path&,bool directory=false,
                             StandaloneReadPolicy=StandaloneReadPolicy::UniqueFile);
     ~StandaloneFile();

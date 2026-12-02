@@ -24,20 +24,20 @@ bool attachment(const VkRenderingAttachmentInfo& a,const NativeOitView& v)noexce
         a.resolveMode==VK_RESOLVE_MODE_NONE&&!a.resolveImageView&&a.resolveImageLayout==VK_IMAGE_LAYOUT_UNDEFINED;
 }
 }
-NativeVolumeProducer native_volume_producer(std::uint32_t bytes,const std::array<std::uint8_t,32>& value)noexcept{
-    if(bytes==53948&&digest(value,"a97f245efad907582799aa928148cd6c49ffbf0ec4a7bc4a9cf513f9fc681a05"))return NativeVolumeProducer::populate;
-    if(bytes==10048&&digest(value,"79b06fed814a8ac70f3f71300b6f7e2b39c68078ad11d3cf32d166f2bf11d495"))return NativeVolumeProducer::in_scatter;
-    if(bytes==4932&&digest(value,"b4792a0e4856a1e613cc14a2d124ca1dc4fd713843a120edafbc9fa2cde0e879"))return NativeVolumeProducer::integrate;
-    return NativeVolumeProducer::unsupported;
+NativeVolumeProducerContract native_volume_producer(std::uint32_t bytes,const std::array<std::uint8_t,32>& value)noexcept{
+    if(bytes==54632&&digest(value,"5abb2d3ae2063403ee8e89c79f69e812b115dc8d36ec80d94cb00b431e66ee39"))return {NativeVolumeProducer::populate,NativePopulateWrites::inside_output_size};
+    if(bytes==10136&&digest(value,"cda9e98e84166b203383f848f970dc60c9a57d04793a36b07129de436e78478c"))return {NativeVolumeProducer::in_scatter};
+    if(bytes==5096&&digest(value,"14ee69da0694a32fb99da32c1c4fe289926fa8e9aa29b03d06fbfdefc6f23ac5"))return {NativeVolumeProducer::integrate};
+    return {};
 }
 NativeOitShader native_oit_late_shader(const NativePipelineState& p)noexcept{
     const std::array<std::uint8_t,32> zero{};
     if(p.graphics_stage_count!=2||p.tess_control_bytes||p.tess_evaluation_bytes||
-       p.tess_control_digest!=zero||p.tess_evaluation_digest!=zero||p.vertex_bytes!=10716||
-       !digest(p.vertex_digest,"e0370541469556a65983b0f4148546d83e71099dc9cbba7e906b44022950911a"))return NativeOitShader::unsupported;
-    if(p.fragment_bytes==18840&&digest(p.fragment_digest,"e1996d71e963aa0ee92e7804227dfefb56704808c13f4ad264cf5528c9aa84e3"))return NativeOitShader::unlit;
-    if(p.fragment_bytes==23940&&digest(p.fragment_digest,"129c9ebb3aa7638c99b14a790692cd0574196b6057b0d46966642a51f29b5c76"))return NativeOitShader::lit_diffuse;
-    if(p.fragment_bytes==28748&&digest(p.fragment_digest,"85cbcf7d7b8d17be106d1c24dd7fec019725ce0c99e70784f23d55d5e30e7710"))return NativeOitShader::lit_shaded;
+       p.tess_control_digest!=zero||p.tess_evaluation_digest!=zero||p.vertex_bytes!=10764||
+       !digest(p.vertex_digest,"18fb49e2734803622de589c78e4f7301584c8c1d5c62fd23d00ebb05ab1abab2"))return NativeOitShader::unsupported;
+    if(p.fragment_bytes==18888&&digest(p.fragment_digest,"0da699be45416c2e247f4a229a5ee6ea9de1e53e52b383050cfa7afbf4581312"))return NativeOitShader::unlit;
+    if(p.fragment_bytes==23988&&digest(p.fragment_digest,"f3f41c0d45a1cf736ca88c0515294e70fbf86deb7b6f45682c627fcedc92a876"))return NativeOitShader::lit_diffuse;
+    if(p.fragment_bytes==28796&&digest(p.fragment_digest,"ab0a4d69e80f3169c8104431ec6b9802650af1e7c1f84d1211c8414479ef4525"))return NativeOitShader::lit_shaded;
     return NativeOitShader::unsupported;
 }
 bool native_oit_pipeline_contract(const VkGraphicsPipelineCreateInfo& p)noexcept{

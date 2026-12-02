@@ -37,12 +37,13 @@ constexpr std::size_t cap=4096,opaque_cap=1024*1024,command_cap=512,binding_cap=
 // eviction is not a resource destruction event. Exhaustion still fails closed.
 constexpr std::size_t volume_lifetime_cap=65536;
 constexpr std::array<VkFormat,2> vis_formats{VkFormat(98),VkFormat(101)};
-constexpr std::array<VkFormat,6> gbuf_formats{VkFormat(43),VkFormat(64),VkFormat(41),VkFormat(98),VkFormat(78),VkFormat(9)};
-bool buffer_type(VkDescriptorType t){return t==VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER || t==VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;}
+constexpr std::array<VkFormat,6> gbuf_formats{VkFormat(43),VkFormat(64),VkFormat(41),VkFormat(98),VK_FORMAT_R16G16_SFLOAT,VkFormat(9)};
+bool buffer_type(VkDescriptorType t){return t==VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER || t==VK_DESCRIPTOR_TYPE_STORAGE_BUFFER || t==VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;}
+bool dynamic_buffer_type(VkDescriptorType t){return t==VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC || t==VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC;}
 bool descriptor_type(VkDescriptorType t){return (t>=VK_DESCRIPTOR_TYPE_SAMPLER && t<=VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT) ||
     t==VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR || t==VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_NV;}
 std::size_t descriptor_size(VkDescriptorType t){
-    if(buffer_type(t) || t==VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC || t==VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC)return sizeof(VkDescriptorBufferInfo);
+    if(buffer_type(t) || t==VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC)return sizeof(VkDescriptorBufferInfo);
     if(t==VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER || t==VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER)return sizeof(VkBufferView);
     if(t==VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR)return sizeof(VkAccelerationStructureKHR);
     if(t==VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_NV)return sizeof(VkAccelerationStructureNV);
@@ -118,8 +119,8 @@ bool digest(const detail::Sha256Digest& value,const char* expected){
 NativePipelineKind classify(std::size_t size,const detail::Sha256Digest& value){
     if(size==26928 && digest(value,"b03b19480b45cdde956cf36d1fe591d68465bda7dbe97b4a454477b5c2b2c86d"))return NativePipelineKind::visibility;
     if(size==48504 && digest(value,"e68043b76b025782c798105809be0f3e30635a1fb73bcabdbccb6828dfed9f64"))return NativePipelineKind::gbuffer;
-    if((size==74292 && digest(value,"50177f15315cb95c82320a0c8fce5a66daec9652786f12601cac48e1355ff537")) ||
-       (size==86252 && digest(value,"05dd03261e589f636486ffd0a71c9bb3510a20d0326120152972798a6bd01c20")))return NativePipelineKind::lighting;
+    if((size==74592 && digest(value,"3546b745569bc60cfecf493e4b1babdc41cd51279c07b025ea5dcc06f7e29e34")) ||
+       (size==86552 && digest(value,"bbf3e750800225a6f711c4fbf38ab150f368e255b26c5618502469a577048539")))return NativePipelineKind::lighting;
     return NativePipelineKind::other;
 }
 bool stage(const VkPipelineShaderStageCreateInfo& s,VkShaderStageFlagBits type,const char* entry=nullptr){
@@ -246,9 +247,9 @@ std::uint64_t native_view_front_statistics[2]{};
 #endif
 struct NativeState::Impl{
     struct Buffer{VkDeviceSize size=0;VkBufferUsageFlags usage=0;std::uint64_t generation=0;};
-    struct Layout{std::map<std::uint32_t,NativeSamplerToken> immutable_samplers;std::map<std::uint32_t,VkDescriptorSetLayoutBinding> bindings;std::map<std::uint32_t,VkDescriptorBindingFlags> flags;std::uint64_t generation=0;};
+    struct Layout{std::map<std::uint32_t,NativeSamplerToken> immutable_samplers;std::map<std::uint32_t,VkDescriptorSetLayoutBinding> bindings;std::map<std::uint32_t,VkDescriptorBindingFlags> flags;std::uint64_t generation=0;std::uint32_t dynamic_count=0;};
     struct LayoutRef{VkDescriptorSetLayout handle{};std::uint64_t generation=0;};
-    struct PipelineLayout{std::vector<LayoutRef> layouts;std::uint64_t generation=0;bool compute_word_root=false;};
+    struct PipelineLayout{std::vector<LayoutRef> layouts;std::uint64_t generation=0;bool compute_word_root=false;std::uint32_t dynamic_count=0;};
     struct Cell{VkDescriptorBufferInfo info{};std::uint64_t generation=0;};
     struct Content{std::vector<Cell> cells;bool known=false,poisoned=false;};
     // raw_known means an exact scalar payload was observed, not usable image provenance.
@@ -262,7 +263,7 @@ struct NativeState::Impl{
     struct Image{VkImageCreateInfo info{};std::uint64_t generation=0;std::vector<VkFormat> view_formats;};
     struct View{VkImageViewCreateInfo info{};std::uint64_t image_generation=0;VkImageUsageFlags usage=0;std::uint64_t generation=0;};
     struct SampledImage{VkImageType type{};VkFormat format{};VkExtent3D extent{};std::uint32_t mips=0,layers=0;VkImageUsageFlags usage=0;std::uint64_t generation=0;VkImageCreateFlags flags=0;std::uint32_t format_count=0;std::array<VkFormat,16> formats{};};
-    struct Bind{VkPipeline pipeline{};std::uint64_t pipeline_generation=0;VkPipelineLayout layout{};std::uint64_t layout_generation=0;std::vector<std::pair<VkDescriptorSet,std::uint64_t>> sets;bool complete=false;};
+    struct Bind{VkPipeline pipeline{};std::uint64_t pipeline_generation=0;VkPipelineLayout layout{};std::uint64_t layout_generation=0;std::vector<std::pair<VkDescriptorSet,std::uint64_t>> sets;bool complete=false;std::vector<std::uint32_t> dynamic_offsets;};
     struct Command{std::array<Bind,2> points;std::array<VkPipeline,2> observed_pipeline{};std::array<VkPipelineLayout,2> observed_layout{};std::array<std::array<std::uint32_t,3>,2> observed_sets{};NativeRasterState raster;NativeComputeRootValue compute_root;NativeDispatchObservation dispatch;};
     mutable std::mutex mutex;
     std::atomic<bool> available{true};
@@ -601,7 +602,7 @@ struct NativeState::Impl{
     }
     bool cell(VkDescriptorType type,const VkDescriptorBufferInfo& input,Cell& output)const{
         const auto it=buffers.find(input.buffer);if(it==buffers.end() || !buffer_type(type))return false;
-        const auto& b=it->second;const auto usage=type==VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER?VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT:VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        const auto& b=it->second;const auto usage=type==VK_DESCRIPTOR_TYPE_STORAGE_BUFFER?VK_BUFFER_USAGE_STORAGE_BUFFER_BIT:VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
         if(!(b.usage&usage) || input.offset>=b.size)return false;
         const auto range=input.range==VK_WHOLE_SIZE?b.size-input.offset:input.range;
         if(!range || range>b.size-input.offset)return false;
@@ -633,7 +634,8 @@ struct NativeState::Impl{
     bool pipeline_valid(const Pipeline& p,bool require_supported=true)const{
         const auto* l=pipeline_layout(p.state.layout);return (!require_supported||p.state.supported) && l && l->generation==p.layout_generation;
     }
-    NativeBoundState bound(const Bind& b,VkPipelineBindPoint bind_point,bool require_supported=true)const{
+    NativeBoundState bound(const Bind& b,VkPipelineBindPoint bind_point,bool require_supported=true,bool with_offsets=false)const{
+        if(!with_offsets&&!b.dynamic_offsets.empty())return {};
         const auto p=pipelines.find(b.pipeline);
         if(p==pipelines.end() || p->second.generation!=b.pipeline_generation || p->second.point!=bind_point || !pipeline_valid(p->second,require_supported) ||
            !b.complete || b.layout!=p->second.state.layout)return {};
@@ -647,6 +649,7 @@ struct NativeState::Impl{
             result.sets.push_back(s->first);
             result.set_generations.push_back(s->second.generation);result.set_versions.push_back(s->second.version);
         }
+        result.dynamic_offsets=b.dynamic_offsets;
         result.valid=true;return result;
     }
     const Set* current_set(const NativeBoundState& state,std::uint32_t index,bool require_supported)const{
@@ -670,12 +673,13 @@ struct NativeState::Impl{
             set->second.generation!=state.set_generations[index] || set->second.version!=state.set_versions[index])return {};
         return &set->second;
     }
-    NativeBufferBinding source(const NativeBoundState& state,std::uint32_t index,std::uint32_t binding,bool require_supported=true)const{
+    NativeBufferBinding source(const NativeBoundState& state,std::uint32_t index,std::uint32_t binding,bool require_supported=true,bool allow_dynamic=false)const{
         const auto* current=current_set(state,index,require_supported);if(!current)return {};const auto& s=*current;
         const auto set=sets.find(state.sets[index]);const auto content=s.contents.find(binding);
         if(content==s.contents.end() || !content->second.known || content->second.cells.empty())return {};
         const auto* l=layout(s.layout);const auto decl=l->bindings.find(binding);
         if(decl==l->bindings.end() || !buffer_type(decl->second.descriptorType) || content->second.cells.size()!=decl->second.descriptorCount)return {};
+        if(!allow_dynamic&&decl->second.descriptorType==VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)return {};
         for(const auto& c:content->second.cells){const auto b=buffers.find(c.info.buffer);if(b==buffers.end() || b->second.generation!=c.generation)return {};}
         const auto& c=content->second.cells.front();const auto& b=buffers.at(c.info.buffer);
         return {c.info,b.size,b.usage,b.generation,s.generation,s.version,set->first,binding,l->flags.at(binding)};
@@ -850,6 +854,7 @@ void NativeState::layout_created(VkDescriptorSetLayout h,const VkDescriptorSetLa
             if(!descriptor_type(b.descriptorType) || !b.descriptorCount || b.descriptorCount>opaque_cap-total ||
                (buffer_type(b.descriptorType) && b.descriptorCount>cap-buffers) || !b.stageFlags || !l.bindings.emplace(b.binding,b).second)return;
             total+=b.descriptorCount;if(buffer_type(b.descriptorType))buffers+=b.descriptorCount;
+            if(dynamic_buffer_type(b.descriptorType))l.dynamic_count+=b.descriptorCount;
             l.bindings.at(b.binding).pImmutableSamplers=nullptr;l.flags.emplace(b.binding,flags?flags[j]:0);}
         impl_->sampler_observe([&]{impl_->sampler_layout(l,i);});
         impl_->store(impl_->layouts,h,std::move(l));});
@@ -864,7 +869,7 @@ void NativeState::pipeline_layout_created(VkPipelineLayout h,const VkPipelineLay
         Impl::PipelineLayout l;l.generation=impl_->generation();
         l.compute_word_root=i.pushConstantRangeCount==1&&i.pPushConstantRanges[0].stageFlags==VK_SHADER_STAGE_COMPUTE_BIT&&
             i.pPushConstantRanges[0].offset==0&&i.pPushConstantRanges[0].size==4;
-        for(std::uint32_t j=0;j<i.setLayoutCount;++j){const auto it=impl_->layouts.find(i.pSetLayouts[j]);if(it==impl_->layouts.end())return;l.layouts.push_back({it->first,it->second.generation});}
+        for(std::uint32_t j=0;j<i.setLayoutCount;++j){const auto it=impl_->layouts.find(i.pSetLayouts[j]);if(it==impl_->layouts.end())return;l.layouts.push_back({it->first,it->second.generation});l.dynamic_count+=it->second.dynamic_count;}
         impl_->store(impl_->pipeline_layouts,h,std::move(l));});
 }
 void NativeState::pipeline_layout_destroyed(VkPipelineLayout h)noexcept{if(impl_)impl_->write([&]{impl_->pipeline_layouts.erase(h);});}
@@ -886,7 +891,7 @@ void NativeState::descriptors_written(std::uint32_t count,const VkWriteDescripto
         for(std::uint32_t i=0;i<count;++i){const auto& w=writes[i];bool valid=w.sType==VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET && !w.pNext;
             if(buffer_type(w.descriptorType))valid=valid && !w.pImageInfo && !w.pTexelBufferView;
             else if(w.descriptorType==VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER || w.descriptorType==VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER)valid=valid && w.pTexelBufferView;
-            else if(w.descriptorType==VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC || w.descriptorType==VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC)valid=valid && w.pBufferInfo;
+            else if(w.descriptorType==VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC)valid=valid && w.pBufferInfo;
             else valid=valid && w.pImageInfo;
             const auto target=impl_->direct_target(w.dstSet,w.dstBinding,w.dstArrayElement,w.descriptorCount,w.descriptorType);
             impl_->sampler_observe([&]{impl_->sampler_direct(w.dstSet,w.dstBinding,w.dstArrayElement,w.descriptorCount,w.descriptorType,w.pImageInfo,valid,true,&target);});
@@ -1001,8 +1006,8 @@ void NativeState::graphics_pipelines_created(std::uint32_t count,const VkGraphic
             }}
             bool shadow_only=false;
             if(p.stageCount==1&&vertex&&!fragment&&!mesh){const auto known=impl_->shaders.find(vertex->module);
-                shadow_only=known!=impl_->shaders.end()&&known->second.bytes==26060&&
-                    digest(known->second.digest,"a109d726a6c928a89eb9eaf15dc91c2ca2f84a1e663296fd375db09386537002");}
+                shadow_only=known!=impl_->shaders.end()&&known->second.bytes==26108&&
+                    digest(known->second.digest,"5e4566c7e6d902e968d363df2bf55cfca2c030dc0de8791a917c639c7c8c5399");}
             if(!l || p.sType!=VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO || (p.stageCount!=2&&p.stageCount!=4&&!shadow_only) || !p.pStages || !unique)continue;
             const auto* front=vertex?vertex:mesh;
             if(!front || (vertex&&mesh) || (!fragment&&!shadow_only) || !stage(*front,mesh?VK_SHADER_STAGE_MESH_BIT_EXT:VK_SHADER_STAGE_VERTEX_BIT,mesh?"ms_main":"vs_main") ||
@@ -1233,16 +1238,19 @@ void NativeState::pipeline_bound(VkCommandBuffer command,VkPipelineBindPoint bin
         b.pipeline=pipeline;b.pipeline_generation=p->second.generation;});
 }
 void NativeState::sets_bound(VkCommandBuffer command,VkPipelineBindPoint bind_point,VkPipelineLayout layout,std::uint32_t first,std::uint32_t count,
-    const VkDescriptorSet* handles,std::uint32_t dynamic_count,const std::uint32_t*)noexcept{
+    const VkDescriptorSet* handles,std::uint32_t dynamic_count,const std::uint32_t* offsets)noexcept{
     if(impl_)impl_->write([&]{const auto cb=impl_->commands.find(command);if(cb==impl_->commands.end() || !point(bind_point))return;
         cb->second.observed_layout[pi(bind_point)]=layout;cb->second.observed_sets[pi(bind_point)]={first,count,dynamic_count};
         auto& b=cb->second.points[pi(bind_point)];b.complete=false;b.sets.clear();b.layout=VK_NULL_HANDLE;b.layout_generation=0;
-        const auto* l=impl_->pipeline_layout(layout);if(!l || first || count!=l->layouts.size() || count>32 || dynamic_count || (count && !handles))return;
+        b.dynamic_offsets.clear();
+        const auto* l=impl_->pipeline_layout(layout);if(!l || first || count!=l->layouts.size() || count>32 || (count && !handles))return;
+        if(l->dynamic_count!=dynamic_count||(dynamic_count&&(bind_point!=VK_PIPELINE_BIND_POINT_COMPUTE||!offsets||dynamic_count>cap)))return;
         // A descriptor bind is independent of the pipeline currently bound.
         // bound() checks the pair when used, including a later pipeline bind.
         for(std::uint32_t i=0;i<count;++i){const auto s=impl_->sets.find(handles[i]);
             if(s==impl_->sets.end() || !impl_->set_valid(s->second) || s->second.layout.handle!=l->layouts[i].handle || s->second.layout.generation!=l->layouts[i].generation){b.sets.clear();return;}
             b.sets.emplace_back(s->first,s->second.generation);}
+        if(dynamic_count)b.dynamic_offsets.assign(offsets,offsets+dynamic_count);
         b.layout=layout;b.layout_generation=l->generation;b.complete=true;});
 }
 NativeBoundState NativeState::bound(VkCommandBuffer command,VkPipelineBindPoint bind_point)const noexcept{
@@ -1252,6 +1260,43 @@ NativeBoundState NativeState::bound(VkCommandBuffer command,VkPipelineBindPoint 
 NativeBoundState NativeState::observed_bound(VkCommandBuffer command,VkPipelineBindPoint bind_point)const noexcept{
     if(!impl_)return {};
     return impl_->read<NativeBoundState>([&]{const auto c=impl_->commands.find(command);return c!=impl_->commands.end() && point(bind_point)?impl_->bound(c->second.points[pi(bind_point)],bind_point,false):NativeBoundState{};});
+}
+NativeBoundState NativeState::observed_compute_bound_with_offsets(VkCommandBuffer command)const noexcept{
+    if(!impl_)return {};
+    return impl_->read<NativeBoundState>([&]{
+        const auto it=impl_->commands.find(command);
+        if(it==impl_->commands.end())return NativeBoundState{};
+        return impl_->bound(it->second.points[pi(VK_PIPELINE_BIND_POINT_COMPUTE)],VK_PIPELINE_BIND_POINT_COMPUTE,false,true);
+    });
+}
+NativeBufferBinding NativeState::observed_compute_uniform(const NativeBoundState& state,std::uint32_t index,
+        std::uint32_t binding,VkDeviceSize alignment)const noexcept{
+    if(!impl_||!alignment||index>=state.sets.size())return {};
+    return impl_->read<NativeBufferBinding>([&]() -> NativeBufferBinding {
+        auto ref=impl_->source(state,index,binding,false,true);
+        if(!ref||ref.declaration_flags||ref.info.offset%alignment)return {};
+        const auto& target=impl_->sets.at(ref.set);
+        const auto* layout=impl_->layout(target.layout);
+        const auto& decl=layout->bindings.at(binding);
+        if(target.poisoned||decl.descriptorCount!=1||!(decl.stageFlags&VK_SHADER_STAGE_COMPUTE_BIT))return {};
+        if(decl.descriptorType!=VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER&&decl.descriptorType!=VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)return {};
+        // Vulkan orders offsets by set, then binding, then array element.
+        std::size_t start=0;
+        for(std::uint32_t i=0;i<state.sets.size();++i){
+            const auto* set=impl_->current_set(state,i,false);
+            if(!set)return {};
+            if(i<index)start+=impl_->layout(set->layout)->dynamic_count;
+        }
+        if(decl.descriptorType==VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC){
+            for(auto it=layout->bindings.begin();it->first<binding;++it)
+                if(dynamic_buffer_type(it->second.descriptorType))start+=it->second.descriptorCount;
+            if(start>=state.dynamic_offsets.size())return {};
+            ref.dynamic_offset=state.dynamic_offsets[start];
+            if(ref.dynamic_offset%alignment||ref.dynamic_offset>ref.size-ref.info.offset-ref.info.range)return {};
+            ref.info.offset+=ref.dynamic_offset;
+        }
+        return ref;
+    });
 }
 NativePipelineState NativeState::observed_pipeline(VkCommandBuffer command,VkPipelineBindPoint bind_point)const noexcept{
     if(!impl_)return {};
@@ -1328,7 +1373,10 @@ bool NativeState::live(const NativeBufferBinding& ref)const noexcept{
         const auto content=s->second.contents.find(ref.binding);if(content==s->second.contents.end() || !content->second.known || content->second.cells.empty())return false;
         for(const auto& element:content->second.cells){const auto it=impl_->buffers.find(element.info.buffer);
             if(it==impl_->buffers.end() || it->second.generation!=element.generation)return false;}
-        const auto& c=content->second.cells.front();return c.generation==ref.generation && c.info.buffer==ref.info.buffer && c.info.offset==ref.info.offset && c.info.range==ref.info.range;});
+        const auto& c=content->second.cells.front();
+        if(ref.dynamic_offset&&declaration->bindings.at(ref.binding).descriptorType!=VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)return false;
+        return c.generation==ref.generation && c.info.buffer==ref.info.buffer && ref.info.offset>=ref.dynamic_offset &&
+               c.info.offset==ref.info.offset-ref.dynamic_offset && c.info.range==ref.info.range;});
 }
 NativePassState NativeState::rendering(const VkRenderingInfo& i)const noexcept{
     if(!impl_)return {};

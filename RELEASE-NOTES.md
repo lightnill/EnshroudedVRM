@@ -1,4 +1,13 @@
-# EnshroudedVRM 0.6.2
+# EnshroudedVRM 0.6.3
+
+Avatar replacement supports Enshrouded for Windows x64 on Steam build 27063612.
+
+## New in 0.6.3
+
+- Updated the player, preview and rendering data for this build.
+- Avatar motion vectors retain the previous game build’s range of −1 to +1 on the new floating-point render target.
+- World rendering for mixed opaque, cutout and alpha-blended materials now copies fog lighting from the volume region the game has written. When that region ends inside the image, the copy repeats the nearest valid voxel at the edge.
+- The input provider at kiln/services/kiln-ui.dll can update without a new VRM binary. See the Kiln instructions in README.md.
 
 ## New in 0.6.2
 
@@ -7,8 +16,6 @@
 - Invalid structure, references, value types, array shapes, discrete modes, and nonfinite values remain import errors. A repaired value does not establish that the rest of a model is valid.
 - Corrected VRM material catalog entries and added loading history plus bounded runtime/game log tails to F8 reports.
 - Added early bootstrap chaining for the reviewed Kiln 0.2.0-dev.31.15 input provider through a root EnshroudedVRM.dll alias. See README.md for exact installation and limits.
-
-Avatar replacement supports Enshrouded for Windows x64 on Steam build 26430625.
 
 ## Fixed in 0.6.1
 
@@ -23,10 +30,10 @@ Avatar replacement supports Enshrouded for Windows x64 on Steam build 26430625.
 - Each player's replacement can recover independently. The renderer reuses resources and enables the early pose decoder by default. Low-light shadow and highlight appearance can still vary by model.
 - F8 reports identify the running package and runtime. The menu has presentation and fallback fixes for different display configurations.
 
-## Upgrading from 0.5.0, 0.6.0 or 0.6.1
+## Upgrading from 0.5.0, 0.6.0, 0.6.1 or 0.6.2
 
 1. Close the game. Back up personal VRMs and %LOCALAPPDATA%\EnshroudedVRM\State, including player-model-assignments.json. Keep that backup if you might roll back. After 0.6.x writes avatar settings, restore the 0.5.0 backup before starting 0.5.0 again. The older version cannot read the new format and can overwrite your profiles.
-2. For a manual install, extract the whole player ZIP beside enshrouded.exe and overwrite the package files. Keep personal models and any existing dinput8.chainload.dll. Replace the supplied dinput8.dll as part of this update. For Vortex, switch the enabled package to 0.6.2 and deploy with the game closed.
+2. With Kiln, use the EnshroudedVRM.dll and dinput8-chain.ini instructions in README.md and continue at step 3. For a manual standalone install, extract the whole player ZIP beside enshrouded.exe and overwrite the package files. Keep personal models and any existing dinput8.chainload.dll. Replace the supplied dinput8.dll as part of this update. For Vortex, switch the enabled package to 0.6.3 and deploy with the game closed.
 3. Start through Steam and open F8. A model with a saved preset retains it. A model without a saved preset uses MToon. If the mod fails to load, first check the game build and re-extract the complete ZIP. Leave saves, settings and shader caches in place.
 
 For voice options, installation and debug reports see README.md and MOD-SETTINGS.txt. The sample avatar and third-party components retain their original licences.

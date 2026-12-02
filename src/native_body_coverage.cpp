@@ -33,14 +33,14 @@ constexpr Contract contracts[]={
     {15324,sha("7ce3da133f51e1529ad79c214debd7676e47ee85dd1418620ecb2459f225e7d7"),transform(4)},
     {15388,sha("34f06588a41daa39d002afaa2862a7bcf8f58883385cbd226796e3d30b164f37"),transform(4)},
     {25856,sha("ed87a2879e2430710624f00b46627b82c327d633bcec64876bff0c50c0ad1848"),transform(4)},
-    {4540,sha("7397fc93d03b97bf41e6b804c59eb575485d6ab5f86641d1192535ed3d52a6f3"),transform(2)},
-    {8924,sha("42ac9f86cebde5509526091ba39f02f239e84370fe17b1abee9461fb20a19218"),transform(2)},
+    {4540,sha("ec1d0d5e6d84f08214a18a6e1ab7178f654578c90242709b45b607c46f063289"),transform(2)},
+    {8924,sha("574a0c36a1df4ea62d44cbb4a0b7993532738e30999a891fbbdc30e2f9846472"),transform(2)},
     {5920,sha("7a588822443e39cb80f636962212ef363eb5f239d1362992b23e18b40fb3a827"),transform(2)},
     {8096,sha("f35051280f8d081fd24531db1702f0beff884aaec36ac956a9d808acd34e3120"),transform(2)}
 };
 // Brick is a full pair from native-body-pass-coverage-research.md, not a VS-only exception.
-constexpr auto brick_vertex=sha("3f7bd63a07948c1627c487a059b1011ca1c1b9d40cfc951c3a45f2d0d39ef2dd");
-constexpr auto brick_fragment=sha("489d5ad453c1e0a61c3060d8622465f0e33b4f902f7b30af9b33827e0fbeae51");
+constexpr auto brick_vertex=sha("45e28327a040ad55782dccb10f39a06eaa9e7e2a303e39bfebe0e5dd3976433f");
+constexpr auto brick_fragment=sha("0877183aeb0349fc4f88d10db4bc6c467266db81b679d2b727fcbacdc5c73a7e");
 // Additional same-build native geometry tuples audited in
 // work/rig/chunklet-family-20261024/audit.json. Native calls remain unchanged;
 // this does not establish coverage of every character representation.
@@ -109,8 +109,8 @@ NativeBodyCoverage classify_native_body_coverage(const NativeBodyShaderIdentity&
        identity.fragment_bytes==5284&&identity.fragment_digest==sha("db9368b153c6ed5864ec205c3f1fd9b9c9a5dc1950481b468f8064916266d51f"))return chunklet(2);
     if(identity.vertex_bytes==35200&&identity.vertex_digest==sha("dc1b3a77be743a3bae9422d76d1f4c5f195405b851d3211eab6cdd70b7ed4dac")&&
        identity.fragment_bytes==3696&&identity.fragment_digest==sha("8f31a706d837f9c14acd2ba51d1325631e1e1a96961cab3acd4b27db0de293b0"))return chunklet(3);
-    if(identity.vertex_bytes==7240&&identity.vertex_digest==brick_vertex){
-        if(identity.fragment_bytes==9984&&identity.fragment_digest==brick_fragment)return {NativeBodyCoverageKind::brick,NativeClipKind::none,0,0,0};
+    if(identity.vertex_bytes==7036&&identity.vertex_digest==brick_vertex){
+        if(identity.fragment_bytes==9852&&identity.fragment_digest==brick_fragment)return {NativeBodyCoverageKind::brick,NativeClipKind::none,0,0,0};
         return {};
     }
     for(const auto& contract:contracts)if(identity.vertex_bytes==contract.bytes&&identity.vertex_digest==contract.digest)return contract.result;

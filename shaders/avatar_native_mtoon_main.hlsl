@@ -1,4 +1,5 @@
 #include "native_actor_basis.hlsli"
+#include "native_motion.hlsli"
 // Owned authored main-material coverage/auxiliary outputs. Native scene
 // lighting and final composition remain separately admitted consumers.
 #define EVRM_MTOON_DESCRIPTOR_SET 1
@@ -111,7 +112,7 @@ NativeMainGBuffer ps_gbuffer(NativeMainVertexOut input,bool front:SV_IsFrontFace
     output.normal=float4(.5f*(folded.x+folded.y)+.5f,.5f*(folded.y-folded.x)+.5f,mainMaterial.surface.y,normal.z>0.f?2.f/3.f:0.f);
     output.params=uint4(uint3(saturate(mainMaterial.surface.xyz)*255.f+.5f),(mainMaterial.instance.z&100u)|8u);
     output.emissive=native_main_rgb9e5(emission);
-    output.motion=input.previousUvW.z>0.f?input.previousUvW.xy/input.previousUvW.z-(input.position.xy*mainFrame.screen.xy+mainFrame.screen.zw):float2(0,0);
+    output.motion=evrm_native_motion(input.previousUvW,input.position.xy*mainFrame.screen.xy+mainFrame.screen.zw);
     output.instance=(mainMaterial.instance.y&255u)!=0u?1.f:0.f;
     NativeMToonVisibilityUniform identity={mainDraw.domain.x,mainDraw.domain.y,mainDraw.domain.z,mainDraw.domain.w};
     native_mtoon_record_surface(mainIdentity,identity,input.position,primitive,front,true);return output;

@@ -11,7 +11,7 @@ struct alignas(16) NativePrepareControl {
     std::uint32_t extent[4]{}; // width, height, reserved, reserved
     float config[4]{}; // height scale [0.1,10], XZ basis sign (+1 VRM1/-1 VRM0), diagnostic X, reserved
     std::uint32_t parts[64][4]{}; // instance ID, expected model@120, skin@108, tag@112
-    std::uint32_t regions[32][4]{}; // absolute indirect offset, absolute count offset, max count <=1024, stride24
+    std::uint32_t regions[32][4]{}; // absolute indirect offset, absolute count offset, max count 1..16384, stride24
     std::uint32_t blend[4]{}; // mode0/1, native2320 offset, forward96 offset, reserved0
     float blend_min[4]{},blend_max[4]{}; // all BLEND model-space positions; w0
     float blend_base_max[4]{}; // nonnegative absolute RGB bounds; alpha bound1

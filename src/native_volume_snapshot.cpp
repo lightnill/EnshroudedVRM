@@ -1,5 +1,6 @@
 #include "native_volume_snapshot.hpp"
 #include "native_private_idle.hpp"
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 namespace evrm { namespace {
@@ -7,7 +8,12 @@ void require(bool b,const char* why){if(!b)throw std::runtime_error(why);}
 void checked(VkResult r,const char* why){require(r==VK_SUCCESS,why);}
 bool power_two(VkDeviceSize n){return n&&!(n&(n-1));}
 bool pure(VkMemoryPropertyFlags f){return (f&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)&&!(f&(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_PROTECTED_BIT|VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT));}
-void validate(const std::array<NativeVolumeSnapshotSource,2>& s,const NativeVolumeSnapshotCapabilities& c){
+void validate(const std::array<NativeVolumeSnapshotSource,2>& s,const VkDescriptorBufferInfo& populate,const NativeVolumeSnapshotCapabilities& c){
+    const auto& l=c.limits;
+    require(populate.buffer&&populate.range==NativeVolumeSnapshot::populate_parameters_bytes&&
+        populate.range<=l.maxUniformBufferRange&&power_two(l.minUniformBufferOffsetAlignment)&&
+        populate.offset%l.minUniformBufferOffsetAlignment==0&&
+        populate.offset<=std::numeric_limits<VkDeviceSize>::max()-populate.range,"Snapshot Populate uniform buffer");
     const auto e=s[0].extent;const std::uint64_t voxels=std::uint64_t(e.width)*e.height*e.depth;
     require(e.width&&e.height&&e.depth&&e.width<=1024&&e.height<=1024&&e.depth<=128&&voxels<=NativeVolumeSnapshot::voxel_limit,"Snapshot extent/budget");
     require(s[0].image&&s[1].image&&s[0].image!=s[1].image&&s[0].generation&&s[1].generation,"Snapshot image identity");
@@ -20,7 +26,11 @@ void validate(const std::array<NativeVolumeSnapshotSource,2>& s,const NativeVolu
     for(unsigned i=0;i<2;++i){const auto required=output|(i?VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT:0);const auto& p=c.outputs[i];require((c.formats[i+2]&required)==required&&p.maxExtent.width>=e.width&&p.maxExtent.height>=e.height&&p.maxExtent.depth>=e.depth&&p.maxMipLevels&&p.maxArrayLayers&&(p.sampleCounts&VK_SAMPLE_COUNT_1_BIT)&&p.maxResourceSize>=voxels*4,"Snapshot output format/size unsupported");}
     constexpr VkFormatFeatureFlags sampled=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
     require((c.formats[4]&sampled)==sampled,"Snapshot packed sampled format unsupported");
-    const auto& l=c.limits;require(l.maxImageDimension3D>=e.width&&l.maxImageDimension3D>=e.height&&l.maxImageDimension3D>=e.depth&&l.maxBoundDescriptorSets&&l.maxPerStageDescriptorSampledImages>=2&&l.maxDescriptorSetSampledImages>=2&&l.maxPerStageDescriptorStorageImages>=2&&l.maxDescriptorSetStorageImages>=2&&l.maxPerStageResources>=4&&l.maxComputeWorkGroupInvocations>=64,"Snapshot device limits");
+    require(l.maxImageDimension3D>=e.width&&l.maxImageDimension3D>=e.height&&l.maxImageDimension3D>=e.depth&&
+        l.maxBoundDescriptorSets&&l.maxPerStageDescriptorSampledImages>=2&&l.maxDescriptorSetSampledImages>=2&&
+        l.maxPerStageDescriptorStorageImages>=2&&l.maxDescriptorSetStorageImages>=2&&
+        l.maxPerStageDescriptorUniformBuffers>=1&&l.maxDescriptorSetUniformBuffers>=1&&
+        l.maxPerStageResources>=5&&l.maxComputeWorkGroupInvocations>=64,"Snapshot device limits");
     const std::array<std::uint32_t,3> dimensions{e.width,e.height,e.depth};for(unsigned i=0;i<3;++i)require(l.maxComputeWorkGroupSize[i]>=4&&l.maxComputeWorkGroupCount[i]>=(dimensions[i]+3)/4,"Snapshot compute limits");
     require(c.memory.memoryTypeCount&&c.memory.memoryTypeCount<=VK_MAX_MEMORY_TYPES&&c.memory.memoryHeapCount&&c.memory.memoryHeapCount<=VK_MAX_MEMORY_HEAPS,"Snapshot memory metadata");bool found=false;
     for(unsigned i=0;i<c.memory.memoryTypeCount;++i)if(pure(c.memory.memoryTypes[i].propertyFlags)&&c.memory.memoryTypes[i].heapIndex<c.memory.memoryHeapCount)found=true;
@@ -51,8 +61,14 @@ struct SnapshotProgram {
     VkDescriptorSetLayout dsl{};VkPipelineLayout layout{};VkShaderModule shader{};VkPipeline pipeline{};
     bool quarantined()const noexcept{return uncertain||(parent&&*parent);}
     void build(const std::uint32_t* words,std::size_t word_count){const auto& d=*driver;
-        const std::array<VkDescriptorSetLayoutBinding,4> bindings={{{0,VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr},{1,VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr},{2,VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr},{3,VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr}}};
-        VkDescriptorSetLayoutCreateInfo set{};set.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;set.bindingCount=4;set.pBindings=bindings.data();checked(d.vkCreateDescriptorSetLayout(device,&set,nullptr,&dsl),"Snapshot private DSL");
+        const std::array<VkDescriptorSetLayoutBinding,5> bindings={{
+            {0,VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr},
+            {1,VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr},
+            {2,VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr},
+            {3,VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr},
+            {4,VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr}
+        }};
+        VkDescriptorSetLayoutCreateInfo set{};set.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;set.bindingCount=static_cast<std::uint32_t>(bindings.size());set.pBindings=bindings.data();checked(d.vkCreateDescriptorSetLayout(device,&set,nullptr,&dsl),"Snapshot private DSL");
         VkPipelineLayoutCreateInfo pipeline_layout{};pipeline_layout.sType=VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;pipeline_layout.setLayoutCount=1;pipeline_layout.pSetLayouts=&dsl;checked(d.vkCreatePipelineLayout(device,&pipeline_layout,nullptr,&layout),"Snapshot private layout");
         VkShaderModuleCreateInfo module{};module.sType=VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;module.codeSize=word_count*4;module.pCode=words;checked(d.vkCreateShaderModule(device,&module,nullptr,&shader),"Snapshot private shader");
         VkComputePipelineCreateInfo compute{};compute.sType=VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;compute.layout=layout;compute.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;compute.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;compute.stage.module=shader;compute.stage.pName="cs_snapshot";checked(d.vkCreateComputePipelines(device,VK_NULL_HANDLE,1,&compute,nullptr,&pipeline),"Snapshot private compute pipeline");
@@ -85,7 +101,11 @@ struct SnapshotStorage {
         }
     }
     void build_set(VkDescriptorSetLayout layout){const auto& d=*driver;
-        const std::array<VkDescriptorPoolSize,2> sizes={{{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,2},{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,2}}};VkDescriptorPoolCreateInfo create{};create.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;create.maxSets=1;create.poolSizeCount=2;create.pPoolSizes=sizes.data();checked(d.vkCreateDescriptorPool(device,&create,nullptr,&pool),"Snapshot private pool");
+        const std::array<VkDescriptorPoolSize,3> sizes={{{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,2},
+            {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,2},{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,1}}};
+        VkDescriptorPoolCreateInfo create{};create.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;create.maxSets=1;
+        create.poolSizeCount=static_cast<std::uint32_t>(sizes.size());create.pPoolSizes=sizes.data();
+        checked(d.vkCreateDescriptorPool(device,&create,nullptr,&pool),"Snapshot private pool");
         VkDescriptorSetAllocateInfo sets{};sets.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;sets.descriptorPool=pool;sets.descriptorSetCount=1;sets.pSetLayouts=&layout;checked(d.vkAllocateDescriptorSets(device,&sets,&set),"Snapshot private descriptor set");dsl=layout;
     }
     void release_pool()noexcept{if(pool)driver->vkDestroyDescriptorPool(device,pool,nullptr);pool={};set={};}
@@ -159,8 +179,8 @@ struct NativeVolumeSnapshot::Impl {
         else for(auto view:source_views)if(view)d.vkDestroyImageView(device,view,nullptr);
     }
 };
-NativeVolumeSnapshot::NativeVolumeSnapshot(VkDevice device,PFN_vkGetDeviceProcAddr get,const std::array<NativeVolumeSnapshotSource,2>& sources,const NativeVolumeSnapshotCapabilities& caps,const std::uint32_t* words,std::size_t word_count,std::shared_ptr<NativeVolumeSnapshotReuse> reuse){
-    validate(sources,caps);require(device&&get&&words&&word_count>=5&&word_count<=4*1024*1024,"Snapshot shader/driver inputs");require(words[0]==0x07230203,"Snapshot shader header");
+NativeVolumeSnapshot::NativeVolumeSnapshot(VkDevice device,PFN_vkGetDeviceProcAddr get,const std::array<NativeVolumeSnapshotSource,2>& sources,const VkDescriptorBufferInfo& populate,const NativeVolumeSnapshotCapabilities& caps,const std::uint32_t* words,std::size_t word_count,std::shared_ptr<NativeVolumeSnapshotReuse> reuse){
+    validate(sources,populate,caps);require(device&&get&&words&&word_count>=5&&word_count<=4*1024*1024,"Snapshot shader/driver inputs");require(words[0]==0x07230203,"Snapshot shader header");
     impl=std::make_unique<Impl>();auto& p=*impl;p.device=device;p.extent=sources[0].extent;p.set_limit=caps.limits.maxBoundDescriptorSets<32?caps.limits.maxBoundDescriptorSets:32;
     if(reuse&&reuse->impl){p.reuse=reuse->impl;p.driver=p.reuse->driver_for(device,get);}
     else p.driver=std::make_shared<SnapshotDriver>(device,get);
@@ -182,30 +202,33 @@ NativeVolumeSnapshot::NativeVolumeSnapshot(VkDevice device,PFN_vkGetDeviceProcAd
     else{p.program=std::make_shared<SnapshotProgram>();p.program->device=device;p.program->driver=p.driver;p.program->build(words,word_count);}
     if(!reissued)p.storage->build_set(p.program->dsl);
     require(p.storage->dsl==p.program->dsl&&p.storage->set,"Snapshot storage layout");
-    // All four bindings are written for every snapshot: the source views are
-    // new each time and the set may come from an earlier snapshot.
+    // A retired set can name an earlier frame's views and uniform buffer.
     const auto& s=*p.storage;
-    const std::array<VkDescriptorImageInfo,4> info={{{nullptr,p.source_views[0],VK_IMAGE_LAYOUT_GENERAL},{nullptr,p.source_views[1],VK_IMAGE_LAYOUT_GENERAL},{nullptr,s.views[0],VK_IMAGE_LAYOUT_GENERAL},{nullptr,s.views[1],VK_IMAGE_LAYOUT_GENERAL}}};std::array<VkWriteDescriptorSet,4> writes{};
-    for(unsigned i=0;i<4;++i){auto& w=writes[i];w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;w.dstSet=s.set;w.dstBinding=i;w.descriptorCount=1;w.descriptorType=i<2?VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;w.pImageInfo=&info[i];}d.vkUpdateDescriptorSets(device,4,writes.data(),0,nullptr);
+    const std::array<VkDescriptorImageInfo,4> info={{{nullptr,p.source_views[0],VK_IMAGE_LAYOUT_GENERAL},{nullptr,p.source_views[1],VK_IMAGE_LAYOUT_GENERAL},{nullptr,s.views[0],VK_IMAGE_LAYOUT_GENERAL},{nullptr,s.views[1],VK_IMAGE_LAYOUT_GENERAL}}};std::array<VkWriteDescriptorSet,5> writes{};
+    for(unsigned i=0;i<info.size();++i){auto& w=writes[i];w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;w.dstSet=s.set;w.dstBinding=i;w.descriptorCount=1;w.descriptorType=i<2?VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;w.pImageInfo=&info[i];}
+    auto& uniform=writes[4];uniform.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;uniform.dstSet=s.set;
+    uniform.dstBinding=4;uniform.descriptorCount=1;uniform.descriptorType=VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    uniform.pBufferInfo=&populate;
+    d.vkUpdateDescriptorSets(device,static_cast<std::uint32_t>(writes.size()),writes.data(),0,nullptr);
     if(p.reuse)(reissued?p.reuse->reissued:p.reuse->created).fetch_add(1,std::memory_order_relaxed);
 }
 NativeVolumeSnapshot::~NativeVolumeSnapshot()=default;
-bool NativeVolumeSnapshot::record(VkCommandBuffer command,VkPipeline original,VkPipelineLayout compatible,std::uint32_t count,const VkDescriptorSet* sets,std::uint32_t x,std::uint32_t y,std::uint32_t z)noexcept{
+bool NativeVolumeSnapshot::record(VkCommandBuffer command,VkPipeline original,VkPipelineLayout compatible,std::uint32_t count,const VkDescriptorSet* sets,std::uint32_t x,std::uint32_t y,std::uint32_t z,std::uint32_t dynamic_offset_count,const std::uint32_t* dynamic_offsets)noexcept{
     if(!impl)return false;
     auto& p=*impl;
-    if(p.failed||p.recorded||p.uncertain||!command||!original||!compatible||!count||count>p.set_limit||!sets||x!=(p.extent.width+3)/4||y!=(p.extent.height+3)/4||z!=(p.extent.depth+3)/4){p.failed=true;return false;}
+    if(p.failed||p.recorded||p.uncertain||!command||!original||!compatible||!count||count>p.set_limit||!sets||(dynamic_offset_count&&!dynamic_offsets)||x!=(p.extent.width+3)/4||y!=(p.extent.height+3)/4||z!=(p.extent.depth+3)/4){p.failed=true;return false;}
     for(unsigned i=0;i<count;++i)if(!sets[i]){p.failed=true;return false;}
     p.recorded=true;const auto& d=*p.driver;const auto& s=*p.storage;
     std::array<VkImageMemoryBarrier,2> images{};for(unsigned i=0;i<2;++i){auto& b=images[i];b.sType=VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;b.oldLayout=VK_IMAGE_LAYOUT_UNDEFINED;b.newLayout=VK_IMAGE_LAYOUT_GENERAL;b.dstAccessMask=VK_ACCESS_SHADER_WRITE_BIT;b.srcQueueFamilyIndex=b.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;b.image=s.images[i];b.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};}
     d.vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,0,nullptr,2,images.data());
-    VkMemoryBarrier barrier{};barrier.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;barrier.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+    VkMemoryBarrier barrier{};barrier.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;barrier.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_UNIFORM_READ_BIT;
     d.vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&barrier,0,nullptr,0,nullptr);
     d.vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_COMPUTE,p.program->pipeline);d.vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_COMPUTE,p.program->layout,0,1,&s.set,0,nullptr);d.vkCmdDispatch(command,x,y,z);
-    barrier.srcAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;barrier.dstAccessMask=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT;
+    barrier.srcAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_UNIFORM_READ_BIT;barrier.dstAccessMask=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT;
     d.vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,1,&barrier,0,nullptr,0,nullptr);
     for(auto& b:images){b.oldLayout=VK_IMAGE_LAYOUT_GENERAL;b.newLayout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;b.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;}
     d.vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,0,0,nullptr,0,nullptr,2,images.data());
-    d.vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_COMPUTE,original);d.vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_COMPUTE,compatible,0,count,sets,0,nullptr);return true;
+    d.vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_COMPUTE,original);d.vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_COMPUTE,compatible,0,count,sets,dynamic_offset_count,dynamic_offsets);return true;
 }
 std::array<VkDescriptorImageInfo,2> NativeVolumeSnapshot::outputs()const noexcept{
     if(!impl||!impl->storage)return {};

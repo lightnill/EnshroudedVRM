@@ -78,8 +78,8 @@ def build_bootstrap(source_root, output_directory, compiler_directory, reference
         raise ValueError('pinned Windows SDK '+SDK_VERSION+' x64 resource compiler required (rc.exe)')
     tools['rc'] = resource_compiler
     identities = {name:_tool_identity(path) for name,path in tools.items()}
-    if identities['cl']['fileVersion'] != '19.44.35229.0' or any(identities[name]['fileVersion'] != '14.44.35229.0' for name in ('link', 'lib')):
-        raise ValueError('bootstrap requires MSVC 14.44.35207 / compiler 19.44.35229.0')
+    if identities['cl']['fileVersion'] != '19.44.35230.0' or any(identities[name]['fileVersion'] != '14.44.35230.0' for name in ('link', 'lib')):
+        raise ValueError('bootstrap requires MSVC 14.44.35207 / compiler 19.44.35230.0')
     if not identities['rc']['fileVersion'].startswith(SDK_VERSION.rsplit('.', 1)[0]+'.'):
         raise ValueError('resource compiler version differs from pinned SDK')
     output.mkdir(parents=True, exist_ok=True)

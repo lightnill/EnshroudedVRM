@@ -3,9 +3,9 @@
 #include "native_owner_profile.hpp"
 #include "runtime_log.hpp"
 #include "standalone_files.hpp"
-#include "sha256.hpp"
 #include <atomic>
 #include <array>
+#include <cstddef>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -187,7 +187,7 @@ bool image_copy(HMODULE image,std::size_t rva,void* data,std::size_t size,std::s
     SIZE_T copied=0;return ReadProcessMemory(GetCurrentProcess(),reinterpret_cast<std::uint8_t*>(image)+rva,data,size,&copied)&&copied==size;
 }
 struct Import {void** slot=nullptr;void* expected=nullptr;void* replacement=nullptr;};
-bool known_input_provider(void* target) {
+HMODULE known_input_provider(void* target) {
     struct Provider {HMODULE module=nullptr;std::vector<std::unique_ptr<detail::StandaloneFile>> files;};
     static Provider provider;static std::once_flag once;
     std::call_once(once,[]{
@@ -204,19 +204,8 @@ bool known_input_provider(void* target) {
                 std::vector<std::unique_ptr<detail::StandaloneFile>> files;
                 for(const auto& directory:{root,root/L"kiln",root/L"kiln/services"})files.push_back(std::make_unique<detail::StandaloneFile>(directory,true));
                 auto file=std::make_unique<detail::StandaloneFile>(path,false,detail::StandaloneReadPolicy::ImmutablePackage);
-                const auto bytes=file->read(16*1024*1024);const auto digest=detail::sha256(bytes.data(),bytes.size());
-                char hex[65]{};const char alphabet[]="0123456789abcdef";
-                for(std::size_t i=0;i<digest.size();++i){hex[2*i]=alphabet[digest[i]>>4];hex[2*i+1]=alphabet[digest[i]&15];}
-#if defined(EVRM_MOD_INPUT_TESTING) && defined(EVRM_KILN_TEST_HASH)
-#define EVRM_INPUT_STRING_INNER(value) #value
-#define EVRM_INPUT_STRING(value) EVRM_INPUT_STRING_INNER(value)
-                constexpr const char* expected=EVRM_INPUT_STRING(EVRM_KILN_TEST_HASH);
-#else
-                // Explicit compatibility with the reviewed 0.2.0-dev.31.15 provider.
-                constexpr const char* expected="9edf08a9332b74f7101d7bf47479d77b95649ae2090287d7a77cd4b3c7bbc13a";
-#endif
                 HMODULE pinned=nullptr;
-                if(!std::strcmp(hex,expected)&&GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
+                if(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
                         reinterpret_cast<LPCWSTR>(held),&pinned)&&pinned==held) {
                     files.push_back(std::move(file));provider.files=std::move(files);provider.module=pinned;
                 }
@@ -225,9 +214,25 @@ bool known_input_provider(void* target) {
         if(held)FreeLibrary(held);
     });
     MEMORY_BASIC_INFORMATION memory{};
-    return provider.module&&target&&VirtualQuery(target,&memory,sizeof memory)==sizeof memory&&memory.AllocationBase==provider.module&&
+    const bool executable=provider.module&&target&&VirtualQuery(target,&memory,sizeof memory)==sizeof memory&&memory.AllocationBase==provider.module&&
         memory.Type==MEM_IMAGE&&memory.State==MEM_COMMIT&&!(memory.Protect&(PAGE_GUARD|PAGE_NOACCESS))&&
         (memory.Protect&(PAGE_EXECUTE|PAGE_EXECUTE_READ|PAGE_EXECUTE_READWRITE|PAGE_EXECUTE_WRITECOPY));
+    return executable?provider.module:nullptr;
+}
+void log_input_provider(HMODULE module)noexcept {
+    constexpr char prefix[]="mod-menu.input-provider ready=1 provider=kiln-ui raw/clip/warp=preserved";
+    IMAGE_DOS_HEADER dos{};IMAGE_NT_HEADERS64 nt{};
+    constexpr auto optional_bytes=offsetof(IMAGE_OPTIONAL_HEADER64,SizeOfImage)+sizeof nt.OptionalHeader.SizeOfImage;
+    constexpr auto header_bytes=offsetof(IMAGE_NT_HEADERS64,OptionalHeader)+optional_bytes;
+    char event[160];
+    if(image_copy(module,0,&dos,sizeof dos,sizeof dos)&&dos.e_magic==IMAGE_DOS_SIGNATURE&&
+       dos.e_lfanew>=static_cast<LONG>(sizeof dos)&&image_copy(module,std::size_t(dos.e_lfanew),&nt,header_bytes,1024*1024)&&
+       nt.Signature==IMAGE_NT_SIGNATURE&&nt.FileHeader.Machine==IMAGE_FILE_MACHINE_AMD64&&
+       nt.FileHeader.SizeOfOptionalHeader>=optional_bytes&&nt.OptionalHeader.Magic==IMAGE_NT_OPTIONAL_HDR64_MAGIC&&
+       nt.OptionalHeader.SizeOfImage>=std::size_t(dos.e_lfanew)+header_bytes){
+        std::snprintf(event,sizeof event,"%s pe-timestamp=0x%08lx image-size=%lu",prefix,nt.FileHeader.TimeDateStamp,nt.OptionalHeader.SizeOfImage);
+    }else std::snprintf(event,sizeof event,"%s pe-identity=unavailable",prefix);
+    log_event(event);
 }
 bool initialize_imports(){
     const auto user=GetModuleHandleW(L"user32.dll");const auto image=GetModuleHandleW(nullptr);if(!user||!image)return false;
@@ -249,7 +254,7 @@ bool initialize_imports(){
     std::vector<void*> expected={reinterpret_cast<void*>(originals.raw),reinterpret_cast<void*>(originals.clip),reinterpret_cast<void*>(originals.warp),reinterpret_cast<void*>(originals.cursor),reinterpret_cast<void*>(originals.def),reinterpret_cast<void*>(originals.capture),reinterpret_cast<void*>(originals.release)};
     std::vector<void*> replacements={reinterpret_cast<void*>(&game_raw),reinterpret_cast<void*>(&game_clip),reinterpret_cast<void*>(&game_warp),reinterpret_cast<void*>(&game_cursor),reinterpret_cast<void*>(&game_default),reinterpret_cast<void*>(&game_capture),reinterpret_cast<void*>(&game_release)};
     std::bitset<14> found;std::vector<Import> pending;
-    auto downstream=originals;std::array<bool,3> chained{};
+    auto downstream=originals;std::array<bool,3> chained{};HMODULE chained_provider=nullptr;
     for(unsigned d=0;d<128&&std::size_t(d+1)*sizeof(IMAGE_IMPORT_DESCRIPTOR)<=directory.Size;++d){
         IMAGE_IMPORT_DESCRIPTOR descriptor{};if(!image_copy(image,directory.VirtualAddress+d*sizeof descriptor,&descriptor,sizeof descriptor,limit))return false;
         if(!descriptor.Name)break;
@@ -267,11 +272,12 @@ bool initialize_imports(){
             for(unsigned k=0;k<names.size();++k)if(!std::strcmp(text.data(),names[k])){
                 auto* pointer=reinterpret_cast<void*>(value.u1.Function);
                 if(pointer!=expected[k]&&pointer!=replacements[k]) {
-                    if(k>=3||!known_input_provider(pointer)) {
+                    const auto provider=k<3?known_input_provider(pointer):nullptr;
+                    if(!provider) {
                         char detail[192];std::snprintf(detail,sizeof detail,"mod-menu.input-import-refused api=%s expected=%p actual=%p",names[k],expected[k],pointer);
                         log_event(detail);return false;
                     }
-                    chained[k]=true;
+                    chained[k]=true;chained_provider=provider;
                     if(k==0)downstream.raw=reinterpret_cast<Raw>(pointer);
                     else if(k==1)downstream.clip=reinterpret_cast<Clip>(pointer);
                     else downstream.warp=reinterpret_cast<Warp>(pointer);
@@ -290,7 +296,7 @@ bool initialize_imports(){
         DWORD ignored=0;const bool restored=VirtualProtect(entry.slot,sizeof(void*),protection,&ignored)!=FALSE;
         if(observed!=entry.expected||!restored)return false;
     }
-    if(chained[0]||chained[1]||chained[2])log_event("mod-menu.input-provider ready=1 provider=kiln-ui-31.15 raw/clip/warp=preserved");
+    if(chained_provider)log_input_provider(chained_provider);
     return true;
 }
 void begin_cursor(Window& state){

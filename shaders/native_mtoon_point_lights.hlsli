@@ -8,6 +8,9 @@ struct NativeMToonPointLight {
     float4 rotation;
     float spot_scale,spot_offset;
     uint id,flags,filter;
+    // Game build 27063612: origin of the EVSM atlas tile. Equal to position
+    // unless the light casts shadows (flag 1) and carries a packed offset.
+    float3 shadow_position;
 };
 struct NativeMToonPointResponse {float3 color,toward;float attenuation;};
 bool native_mtoon_unpack_point(uint4 first,uint4 second,uint4 third,uint filter,out NativeMToonPointLight light) {
@@ -17,12 +20,17 @@ bool native_mtoon_unpack_point(uint4 first,uint4 second,uint4 third,uint filter,
     const float3 offset=f16tof32(uint3(second.y&65535u,second.z>>16u,second.z&65535u));
     const float4 rotation=f16tof32(uint4(third.x&65535u,third.x>>16u,third.y&65535u,third.y>>16u));
     const float2 spot=f16tof32(uint2(third.z&65535u,third.z>>16u));
-    const float3 position=asfloat(first.xyz)+offset;
+    // DeferredLighting 3546b745 (27063612) lights from the record position.
+    // The packed offset moves only the shadow origin of a shadow-casting
+    // light. Build 26430625 added it to the lighting position as well.
+    const float3 position=asfloat(first.xyz);
+    const float3 shadowPosition=(third.w&1u)!=0u?position+offset:position;
+    // A nonfinite offset keeps declining the light, as it did before.
     if(any(!isfinite(radius)) || any(radius<=0) || any(!isfinite(color)) || any(color<0) ||
-       any(!isfinite(position)) || (third.w&~3u)!=0u)return false;
+       any(!isfinite(position)) || any(!isfinite(offset)) || any(!isfinite(shadowPosition)) || (third.w&~3u)!=0u)return false;
     if((third.w&2u)!=0u && (any(!isfinite(rotation)) || abs(dot(rotation,rotation)-1.0f)>0.02f ||
        any(!isfinite(spot)) || spot.y<0.0f))return false;
-    light.position=position;light.color=color;light.radius_squared=radius.x;light.radius=radius.y;
+    light.position=position;light.shadow_position=shadowPosition;light.color=color;light.radius_squared=radius.x;light.radius=radius.y;
     light.rotation=rotation;light.spot_offset=spot.x;light.spot_scale=spot.y;
     light.id=second.w;light.flags=third.w;light.filter=filter;
     return true;
@@ -90,7 +98,9 @@ bool native_mtoon_shadow_receiver(float3 position,float3 normal,float3 lightPosi
     const uint2 tile=uint2(index%tileCount.x,index/tileCount.x);
     const float2 center=(float2(tile)+0.5f)*float(elementSize);
     const float halfInner=0.5f*float(elementSize-2u*border);
-    uv=(center+octa*halfInner)/(float2(tileCount)*float(elementSize));distance=length-depthBias;
+    uv=(center+octa*halfInner)/(float2(tileCount)*float(elementSize));
+    // 27063612 adds half a percent of the receiver distance to the atlas bias.
+    distance=length-(depthBias+0.005f*length);
     return all(isfinite(uv)) && isfinite(distance);
 }
 #endif

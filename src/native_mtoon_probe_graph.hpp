@@ -42,7 +42,7 @@ inline NativeMToonProbeStage native_mtoon_probe_stage(const NativePipelineState&
     using namespace mtoon_graph_detail;
     if(p.compute_bytes==8964&&p.compute_digest==digest("2dc8ce3ddb81885ab789f46fe5c6fe86f382a8cbd7b3f4cbef5503a4989da2e9"))return NativeMToonProbeStage::classify;
     if(native_mtoon_probe_producer(p.compute_bytes,p.compute_digest)==NativeMToonProbeProducer::AmbientConverge)return NativeMToonProbeStage::converge;
-    if(p.compute_bytes==7628&&p.compute_digest==digest("8af2de7ab78b8fbb82d6fd0b9556559a3089790892426d8516f89252f9351c45"))return NativeMToonProbeStage::update;
+    if(p.compute_bytes==7628&&p.compute_digest==digest("978ec1badcbc929f23d6810871a9a14e75836221eb6cf50feb5104b9fdd514df"))return NativeMToonProbeStage::update;
     if(p.compute_bytes==74592&&p.compute_digest==digest("3546b745569bc60cfecf493e4b1babdc41cd51279c07b025ea5dcc06f7e29e34"))return NativeMToonProbeStage::deferred;
     return NativeMToonProbeStage::other;
 }

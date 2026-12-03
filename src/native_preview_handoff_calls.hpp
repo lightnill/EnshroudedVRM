@@ -19,8 +19,8 @@ class NativePreviewHandoffCalls {
     static U add(U pointer,U offset)noexcept{return pointer<0x800000000000ULL&&offset<0x800000000000ULL-pointer?pointer+offset:0;}
     unsigned origin(U caller)const noexcept {
         if(caller<base_)return 0;
-        switch(caller-base_){case 0xbb8b38:return 1;case 0xbfbcde:return 2;case 0xc19611:return 3;
-            case 0xc54caa:return 4;case 0xc7e5f9:return 5;case 0xc82795:return 6;default:return 0;}
+        switch(caller-base_){case 0xbb9098:return 1;case 0xbfc24e:return 2;case 0xc19ba1:return 3;
+            case 0xc552aa:return 4;case 0xc7ec09:return 5;case 0xc82da5:return 6;default:return 0;}
     }
     struct Scope {
         NativePreviewHandoffLabel& slot;NativePreviewHandoffLabel previous;
@@ -52,7 +52,7 @@ public:
         history_.request(source,origin(caller),!before&&after==1,tick);
     }
     template<class F>void render(F&& original,U renderer,U view,U frame,U target,U payload,U caller,U tick){
-        const auto source=history_.source();const bool supported=source.epoch&&renderer==source.renderer&&caller>=base_&&caller-base_==0x868309;
+        const auto source=history_.source();const bool supported=source.epoch&&renderer==source.renderer&&caller>=base_&&caller-base_==0x868409;
         bool copied=false;
         if(supported){std::array<unsigned char,0x8d4> expected{},packet{};
             copied=bytes(add(source.client,0x34a68),expected.data(),expected.size())&&bytes(payload,packet.data(),packet.size())&&

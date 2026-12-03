@@ -76,7 +76,7 @@ inline std::string avatar_loading_report(){
     // Copy under the lock, then format away from the rendering thread.
     std::array<loading_detail::Candidate,16> candidates;
     {std::lock_guard<std::mutex> guard(history.mutex);candidates=history.candidates;}
-    std::string output="EnshroudedVRM 0.6.3 loading history\nLatest observations per candidate and stage. Timestamps are process-host uptime in milliseconds.\n";
+    std::string output="EnshroudedVRM 0.6.4 loading history\nLatest observations per candidate and stage. Timestamps are process-host uptime in milliseconds.\n";
     for(const auto& candidate:candidates){
         if(!candidate.generation)continue;
         for(std::size_t i=0;i<candidate.stages.size();++i)if(candidate.stages[i].available)

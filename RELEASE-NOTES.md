@@ -1,6 +1,11 @@
-# EnshroudedVRM 0.6.3
+# EnshroudedVRM 0.6.4
 
-Avatar replacement supports Enshrouded for Windows x64 on Steam build 27063612.
+Avatar replacement supports Enshrouded for Windows x64 on Steam build 27093864.
+
+## New in 0.6.4
+
+- Updated the game addresses used for avatar replacement, previews, equipment and local voice on Steam build 27093864.
+- Updated the signature for the game shader that schedules ambient probe updates.
 
 ## New in 0.6.3
 
@@ -30,10 +35,10 @@ Avatar replacement supports Enshrouded for Windows x64 on Steam build 27063612.
 - Each player's replacement can recover independently. The renderer reuses resources and enables the early pose decoder by default. Low-light shadow and highlight appearance can still vary by model.
 - F8 reports identify the running package and runtime. The menu has presentation and fallback fixes for different display configurations.
 
-## Upgrading from 0.5.0, 0.6.0, 0.6.1 or 0.6.2
+## Upgrading from 0.5.0, 0.6.0, 0.6.1, 0.6.2 or 0.6.3
 
 1. Close the game. Back up personal VRMs and %LOCALAPPDATA%\EnshroudedVRM\State, including player-model-assignments.json. Keep that backup if you might roll back. After 0.6.x writes avatar settings, restore the 0.5.0 backup before starting 0.5.0 again. The older version cannot read the new format and can overwrite your profiles.
-2. With Kiln, use the EnshroudedVRM.dll and dinput8-chain.ini instructions in README.md and continue at step 3. For a manual standalone install, extract the whole player ZIP beside enshrouded.exe and overwrite the package files. Keep personal models and any existing dinput8.chainload.dll. Replace the supplied dinput8.dll as part of this update. For Vortex, switch the enabled package to 0.6.3 and deploy with the game closed.
+2. With Kiln, use the EnshroudedVRM.dll and dinput8-chain.ini instructions in README.md and continue at step 3. For a manual standalone install, extract the whole player ZIP beside enshrouded.exe and overwrite the package files. Keep personal models and any existing dinput8.chainload.dll. Replace the supplied dinput8.dll as part of this update. For Vortex, switch the enabled package to 0.6.4 and deploy with the game closed.
 3. Start through Steam and open F8. A model with a saved preset retains it. A model without a saved preset uses MToon. If the mod fails to load, first check the game build and re-extract the complete ZIP. Leave saves, settings and shader caches in place.
 
 For voice options, installation and debug reports see README.md and MOD-SETTINGS.txt. The sample avatar and third-party components retain their original licences.

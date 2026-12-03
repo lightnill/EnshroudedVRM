@@ -1,0 +1,16 @@
+/nologo
+/utf-8
+/MT
+/O2
+/D_CRT_SECURE_NO_WARNINGS
+/std:c11
+/GS
+/Z7
+/Brepro
+/TC
+/c
+/Fobuild\obj\
+.\vendor\minhook\src\buffer.c
+.\vendor\minhook\src\hook.c
+.\vendor\minhook\src\trampoline.c
+.\vendor\minhook\src\hde\hde64.c

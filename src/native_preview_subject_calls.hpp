@@ -22,8 +22,8 @@ class NativePreviewSubjectCalls {
     }
     NativePreviewSubject subject(U caller)const noexcept {
         if(caller<base_)return NativePreviewSubject::unresolved;
-        switch(caller-base_){case 0xbb8b38:return NativePreviewSubject::local;
-            case 0xbfbcde:case 0xc19611:case 0xc54caa:case 0xc7e5f9:case 0xc82795:return NativePreviewSubject::other;
+        switch(caller-base_){case 0xbb9098:return NativePreviewSubject::local;
+            case 0xbfc24e:case 0xc19ba1:case 0xc552aa:case 0xc7ec09:case 0xc82da5:return NativePreviewSubject::other;
             default:return NativePreviewSubject::unresolved;}
     }
     struct Scope {
@@ -73,7 +73,7 @@ public:
     template<class F>U main_destroy(F&& original,U main,U flags){LifetimeScope scope(subjects_);return original(main,flags);}
     template<class F>void render(F&& original,U renderer,U view,U frame,U target,U payload,U caller){
         const auto copied=thread_.copied;const auto packet=thread_.packet;thread_.copied={};thread_.packet=0;
-        const bool ours=packet&&packet==payload&&renderer==copied.source.renderer&&caller>=base_&&caller-base_==0x868309&&subjects_.current(copied);
+        const bool ours=packet&&packet==payload&&renderer==copied.source.renderer&&caller>=base_&&caller-base_==0x868409&&subjects_.current(copied);
         Scope scope(thread_.rendering,ours?copied:NativePreviewStamp{});original(renderer,view,frame,target,payload);
     }
     template<class F>U allocate(F&& original,U context,U flags,U label){

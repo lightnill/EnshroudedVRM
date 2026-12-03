@@ -1,16 +1,20 @@
-# EnshroudedVRM 0.6.3
+# EnshroudedVRM 0.6.4
 
 Play Enshrouded as your VRM avatar. By **lightnill**.
 
 The Portuguese installation guide is LEIA-ME-PT-BR.txt at the top of the player ZIP.
 
-**This mod is still buggy and incomplete.** This is a feature release, not a claim of stability. The shaders are still being refined: reflections, matcaps, transparency and low-light shading can look wrong. **Lip sync/visemes for other players are not implemented.** Brief native-character fallbacks and loading or frame-time spikes can still occur.
+**Active work in progress.** Avatar replacement, MToon shading, optional outlines, local voice lip sync and Kiln chainloading are working on supported builds. Reflections, matcaps, transparency and low-light shading are still being refined, HDR and frame generation are not supported yet, and lip sync/visemes for other players are not implemented yet. Brief native-character fallbacks and loading or frame-time spikes can still occur on heavy models.
 
-Avatar replacement supports Enshrouded Steam build **27063612**. The optional input loader can start independently on other game builds.
+Avatar replacement supports Enshrouded Steam build **27093864**. The optional input loader can start independently on other game builds.
+
+## New in 0.6.4
+
+Updated the native player, preview, equipment and local voice addresses and the ambient probe shader pin for Steam build 27093864.
 
 ## New in 0.6.3
 
-This port targets Steam build 27063612. Kiln can update its input provider while retaining its existing raw-input and cursor handling.
+Updated for Steam build 27063612 (including point-light/EVSM shadow and floating-point motion target changes). Relaxed EnshroudedVRM's `kiln-ui.dll` hash check so Kiln updates no longer require a new EnshroudedVRM binary.
 
 For world avatars with both opaque or cutout and alpha-blended materials, the mod reads the fog volume’s valid dimensions from the game.
 
@@ -35,9 +39,9 @@ For world avatars with both opaque or cutout and alpha-blended materials, the mo
 
 ## Install and play
 
-1. Use **EnshroudedVRM-0.6.3.zip**.
+1. Use **EnshroudedVRM-0.6.4.zip**.
 2. Close Enshrouded. In Steam, choose **Manage > Browse local files** and find **enshrouded.exe**.
-3. Back up personal VRMs and %LOCALAPPDATA%\EnshroudedVRM\State. When updating a manual 0.5.0, 0.6.0, 0.6.1 or 0.6.2 install, overwrite all package files together. The game saves and shader caches can stay in place. If returning to 0.5.0 later, restore your matching settings backup before launch. The older runtime can overwrite profiles saved by 0.6.x.
+3. Back up personal VRMs and %LOCALAPPDATA%\EnshroudedVRM\State. When updating a manual 0.5.0, 0.6.0, 0.6.1, 0.6.2 or 0.6.3 install, overwrite all package files together. The game saves and shader caches can stay in place. If returning to 0.5.0 later, restore your matching settings backup before launch. The older runtime can overwrite profiles saved by 0.6.x.
 
 4. **If you use Kiln**, follow **Optional early chain loading with Kiln** below. Keep Kiln’s **dinput8.dll** in place, use **EnshroudedVRM.dll** and **dinput8-chain.ini**, then continue at step 5. **For standalone installation**, first check which mod owns dinput8.dll. If another mod already owns **dinput8.dll**, preserve that file as **dinput8.chainload.dll** in the same game folder before installing the mod. Do not overwrite an existing chainload file or rename an unidentified DLL. Replace an older EnshroudedVRM dinput8.dll directly; do not chain it. Then extract the complete ZIP and copy the new **dinput8.dll** and the entire **EnshroudedVRM** folder beside **enshrouded.exe**. Avoid a duplicated folder level. The Portuguese guide at the ZIP root is optional documentation.
 5. Launch normally through Steam and press **F8** (or **Fn + F8** on some laptops). Choose a player, disable **No model replacement**, and use **Browse...** or the model list. The original character stays visible until the model is ready.
@@ -77,7 +81,7 @@ The mod only changes what **your client** renders. It does not send model files 
 
 Identical model files share appearance settings by content. You can override individual materials or restore inheritance in F8. Forget all models clears only the dropdown. Browse adds a model back. Optional resources may take a moment to load.
 
-The optional bundled sample avatar, assembled by Lightnill using VRoid Studio defaults, is not selected automatically. Its embedded permissions apply separately from the mod's MIT code license; see the avatar README in the player ZIP.
+The optional bundled sample avatar, assembled by Lightnill using VRoid Studio defaults, is included unchanged and is not selected automatically. Its embedded permissions apply separately from the mod's MIT code license; see Avatars/README.txt in the player ZIP.
 
 ## Voice to viseme
 
@@ -111,12 +115,4 @@ Close the game and remove only this package's dinput8.dll and mod files, preserv
 
 For release changes and licence details, see RELEASE-NOTES.md and THIRD_PARTY_NOTICES.md. This unofficial mod is independent of Keen Games.
 
-## Building from this source export
-
-The full integration workflow is documented in [BUILDING.md](BUILDING.md). This production source export supplies a narrower build entry point. Use Windows x64, PowerShell 7, Python 3.11 or newer, and the MSVC and Windows SDK versions listed in the guide. Supply the Vulkan headers, a DXC compiler with SPIR-V support and the 0.6.3 player ZIP (SHA-256 20916ad95736f5f4ca963b213fb3cce804dc15e1e6c929a69aa2cdd0f65e2122).
-
-```powershell
-.\build.ps1 -ReleaseZip '.\EnshroudedVRM-0.6.3.zip' -VulkanIncludeDirectory '.\Vulkan-Headers\include' -ShaderCompiler '.\dxc\bin\x64\dxc.exe' -OutputDirectory '.\build'
-```
-
-The script builds the runtime and shaders and copies the retained 0.6.2 loader from the verified ZIP to build/bootstrap/dinput8.dll. The ZIP also supplies the licensed voice DLL. The production header in src/standalone_package_members.hpp lists the 77 mandatory startup files.
+For the Windows source build, see [BUILDING.md](BUILDING.md).

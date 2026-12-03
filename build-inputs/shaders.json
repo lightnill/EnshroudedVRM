@@ -1,0 +1,717 @@
+[
+  {
+    "output": "avatar.vert.spv",
+    "source": "shaders/avatar.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.1",
+      "-T",
+      "vs_6_0",
+      "-E",
+      "vs_main"
+    ]
+  },
+  {
+    "output": "avatar.frag.spv",
+    "source": "shaders/avatar.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.1",
+      "-T",
+      "ps_6_0",
+      "-E",
+      "ps_main"
+    ]
+  },
+  {
+    "output": "avatar_native.pull.vert.spv",
+    "source": "shaders/avatar_native.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.1",
+      "-WX",
+      "-DEVRM_NATIVE_MATERIAL_UBO=1",
+      "-DEVRM_NATIVE_VERTEX_PULL=1",
+      "-T",
+      "vs_6_0",
+      "-E",
+      "vs_native"
+    ]
+  },
+  {
+    "output": "avatar_native.pull.visibility.spv",
+    "source": "shaders/avatar_native.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.1",
+      "-WX",
+      "-DEVRM_NATIVE_MATERIAL_UBO=1",
+      "-DEVRM_NATIVE_VERTEX_PULL=1",
+      "-T",
+      "ps_6_0",
+      "-E",
+      "ps_visibility"
+    ]
+  },
+  {
+    "output": "avatar_native.pull.gbuffer.spv",
+    "source": "shaders/avatar_native.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.1",
+      "-WX",
+      "-DEVRM_NATIVE_MATERIAL_UBO=1",
+      "-DEVRM_NATIVE_VERTEX_PULL=1",
+      "-T",
+      "ps_6_0",
+      "-E",
+      "ps_gbuffer"
+    ]
+  },
+  {
+    "output": "native_prepare.comp.spv",
+    "source": "shaders/native_prepare.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.1",
+      "-WX",
+      "-T",
+      "cs_6_0",
+      "-E",
+      "cs_prepare"
+    ]
+  },
+  {
+    "output": "native_menu_prepare.comp.spv",
+    "source": "shaders/native_menu_prepare.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.1",
+      "-T",
+      "cs_6_0",
+      "-E",
+      "cs_prepare",
+      "-WX"
+    ]
+  },
+  {
+    "output": "native_skinning.comp.spv",
+    "source": "shaders/native_skinning.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.1",
+      "-WX",
+      "-T",
+      "cs_6_0",
+      "-E",
+      "cs_skin"
+    ]
+  },
+  {
+    "output": "native_skinning.finalize.spv",
+    "source": "shaders/native_skinning.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.1",
+      "-WX",
+      "-T",
+      "cs_6_0",
+      "-E",
+      "cs_finalize"
+    ]
+  },
+  {
+    "output": "avatar_native.pull.oit.spv",
+    "source": "shaders/avatar_native_oit.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.1",
+      "-WX",
+      "-DEVRM_NATIVE_MATERIAL_UBO=1",
+      "-DEVRM_NATIVE_VERTEX_PULL=1",
+      "-T",
+      "ps_6_0",
+      "-E",
+      "ps_oit"
+    ]
+  },
+  {
+    "output": "avatar_native.surface.vert.spv",
+    "source": "shaders/avatar_native.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.1",
+      "-WX",
+      "-DEVRM_NATIVE_MATERIAL_UBO=1",
+      "-DEVRM_NATIVE_VERTEX_PULL=1",
+      "-DEVRM_NATIVE_SURFACE=1",
+      "-T",
+      "vs_6_0",
+      "-E",
+      "vs_native"
+    ]
+  },
+  {
+    "output": "avatar_native.surface.gbuffer.spv",
+    "source": "shaders/avatar_native.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.1",
+      "-WX",
+      "-DEVRM_NATIVE_MATERIAL_UBO=1",
+      "-DEVRM_NATIVE_VERTEX_PULL=1",
+      "-DEVRM_NATIVE_SURFACE=1",
+      "-T",
+      "ps_6_0",
+      "-E",
+      "ps_gbuffer"
+    ]
+  },
+  {
+    "output": "avatar_native.surface.oit.spv",
+    "source": "shaders/avatar_native_oit.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.1",
+      "-WX",
+      "-DEVRM_NATIVE_MATERIAL_UBO=1",
+      "-DEVRM_NATIVE_VERTEX_PULL=1",
+      "-DEVRM_NATIVE_SURFACE=1",
+      "-T",
+      "ps_6_0",
+      "-E",
+      "ps_oit"
+    ]
+  },
+  {
+    "output": "native_prepare.surface.comp.spv",
+    "source": "shaders/native_prepare.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.1",
+      "-WX",
+      "-DEVRM_NATIVE_SURFACE=1",
+      "-T",
+      "cs_6_0",
+      "-E",
+      "cs_prepare"
+    ]
+  },
+  {
+    "output": "native_menu_prepare.surface.comp.spv",
+    "source": "shaders/native_menu_prepare.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.1",
+      "-WX",
+      "-DEVRM_NATIVE_SURFACE=1",
+      "-T",
+      "cs_6_0",
+      "-E",
+      "cs_prepare"
+    ]
+  },
+  {
+    "output": "native_skinning.surface.comp.spv",
+    "source": "shaders/native_skinning.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.1",
+      "-WX",
+      "-DEVRM_SKIN_SURFACE=1",
+      "-T",
+      "cs_6_0",
+      "-E",
+      "cs_skin"
+    ]
+  },
+  {
+    "output": "avatar_native.shadow.vert.spv",
+    "source": "shaders/avatar_native_shadow.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.1",
+      "-WX",
+      "-T",
+      "vs_6_0",
+      "-E",
+      "vs_shadow"
+    ]
+  },
+  {
+    "output": "avatar_native.shadow.frag.spv",
+    "source": "shaders/avatar_native_shadow.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.1",
+      "-WX",
+      "-T",
+      "ps_6_0",
+      "-E",
+      "ps_shadow"
+    ]
+  },
+  {
+    "output": "native_mtoon_probe_frame.comp.spv",
+    "source": "shaders/native_mtoon_probe_frame.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.1",
+      "-WX",
+      "-T",
+      "cs_6_0",
+      "-E",
+      "cs_probe_frame"
+    ]
+  },
+  {
+    "output": "native_mtoon_shade.comp.spv",
+    "source": "shaders/native_mtoon_shade.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.2",
+      "-fvk-use-dx-layout",
+      "-WX",
+      "-T",
+      "cs_6_0",
+      "-E",
+      "cs_shade"
+    ]
+  },
+  {
+    "output": "native_mtoon_work.init.comp.spv",
+    "source": "shaders/native_mtoon_work.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.1",
+      "-fvk-use-dx-layout",
+      "-WX",
+      "-T",
+      "cs_6_0",
+      "-E",
+      "cs_init"
+    ]
+  },
+  {
+    "output": "native_mtoon_work.bounds.comp.spv",
+    "source": "shaders/native_mtoon_work.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.1",
+      "-fvk-use-dx-layout",
+      "-WX",
+      "-T",
+      "cs_6_0",
+      "-E",
+      "cs_bounds"
+    ]
+  },
+  {
+    "output": "native_mtoon_work.arguments.comp.spv",
+    "source": "shaders/native_mtoon_work.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.1",
+      "-fvk-use-dx-layout",
+      "-WX",
+      "-T",
+      "cs_6_0",
+      "-E",
+      "cs_arguments"
+    ]
+  },
+  {
+    "output": "native_mtoon_work.finish.comp.spv",
+    "source": "shaders/native_mtoon_work.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.1",
+      "-fvk-use-dx-layout",
+      "-WX",
+      "-T",
+      "cs_6_0",
+      "-E",
+      "cs_finish"
+    ]
+  },
+  {
+    "output": "native_mtoon_composite.comp.spv",
+    "source": "shaders/native_mtoon_composite.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.1",
+      "-fvk-use-dx-layout",
+      "-WX",
+      "-T",
+      "cs_6_0",
+      "-E",
+      "cs_composite"
+    ]
+  },
+  {
+    "output": "avatar_native.mtoon-forward.vert.spv",
+    "source": "shaders/avatar_native_mtoon_forward_capture.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.2",
+      "-fvk-use-dx-layout",
+      "-WX",
+      "-T",
+      "vs_6_0",
+      "-E",
+      "vs_native"
+    ]
+  },
+  {
+    "output": "avatar_native.mtoon-forward.capture.spv",
+    "source": "shaders/avatar_native_mtoon_forward_capture.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.2",
+      "-fvk-use-dx-layout",
+      "-WX",
+      "-T",
+      "ps_6_0",
+      "-E",
+      "ps_forward_capture"
+    ]
+  },
+  {
+    "output": "native_mtoon_forward_shade.comp.spv",
+    "source": "shaders/native_mtoon_forward_shade.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.2",
+      "-fvk-use-dx-layout",
+      "-WX",
+      "-T",
+      "cs_6_0",
+      "-E",
+      "cs_shade"
+    ]
+  },
+  {
+    "output": "native_mtoon_forward_finish.comp.spv",
+    "source": "shaders/native_mtoon_forward_finish.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.2",
+      "-fvk-use-dx-layout",
+      "-WX",
+      "-T",
+      "cs_6_0",
+      "-E",
+      "cs_shade"
+    ]
+  },
+  {
+    "output": "avatar_native.mtoon.vert.spv",
+    "source": "shaders/avatar_native_mtoon_main.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.2",
+      "-fvk-use-dx-layout",
+      "-WX",
+      "-T",
+      "vs_6_0",
+      "-E",
+      "vs_native"
+    ]
+  },
+  {
+    "output": "avatar_native.mtoon.visibility.spv",
+    "source": "shaders/avatar_native_mtoon_main.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.2",
+      "-fvk-use-dx-layout",
+      "-WX",
+      "-T",
+      "ps_6_0",
+      "-E",
+      "ps_visibility"
+    ]
+  },
+  {
+    "output": "avatar_native.mtoon.gbuffer.spv",
+    "source": "shaders/avatar_native_mtoon_main.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.2",
+      "-fvk-use-dx-layout",
+      "-WX",
+      "-T",
+      "ps_6_0",
+      "-E",
+      "ps_gbuffer"
+    ]
+  },
+  {
+    "output": "avatar_native.mtoon-outline.vert.spv",
+    "source": "shaders/avatar_native_mtoon_outline.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.2",
+      "-fvk-use-dx-layout",
+      "-WX",
+      "-T",
+      "vs_6_0",
+      "-E",
+      "vs_outline"
+    ]
+  },
+  {
+    "output": "avatar_native.mtoon-outline.visibility.spv",
+    "source": "shaders/avatar_native_mtoon_outline.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.2",
+      "-fvk-use-dx-layout",
+      "-WX",
+      "-T",
+      "ps_6_0",
+      "-E",
+      "ps_outline_visibility"
+    ]
+  },
+  {
+    "output": "avatar_native.mtoon-outline.gbuffer.spv",
+    "source": "shaders/avatar_native_mtoon_outline.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.2",
+      "-fvk-use-dx-layout",
+      "-WX",
+      "-T",
+      "ps_6_0",
+      "-E",
+      "ps_outline_gbuffer"
+    ]
+  },
+  {
+    "output": "avatar_native.mtoon-shadow.vert.spv",
+    "source": "shaders/avatar_native_mtoon_shadow.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.2",
+      "-fvk-use-dx-layout",
+      "-WX",
+      "-T",
+      "vs_6_0",
+      "-E",
+      "vs_shadow"
+    ]
+  },
+  {
+    "output": "avatar_native.mtoon-shadow.frag.spv",
+    "source": "shaders/avatar_native_mtoon_shadow.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.2",
+      "-fvk-use-dx-layout",
+      "-WX",
+      "-T",
+      "ps_6_0",
+      "-E",
+      "ps_shadow"
+    ]
+  },
+  {
+    "output": "avatar_native.mtoon-fallback.vert.spv",
+    "source": "shaders/avatar_native.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.2",
+      "-fvk-use-dx-layout",
+      "-WX",
+      "-DEVRM_NATIVE_MATERIAL_UBO=1",
+      "-DEVRM_NATIVE_VERTEX_PULL=1",
+      "-DEVRM_NATIVE_SURFACE_ID=1",
+      "-DEVRM_NATIVE_MTOON_FALLBACK=1",
+      "-T",
+      "vs_6_0",
+      "-E",
+      "vs_native"
+    ]
+  },
+  {
+    "output": "avatar_native.mtoon-fallback.visibility.spv",
+    "source": "shaders/avatar_native.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.2",
+      "-fvk-use-dx-layout",
+      "-WX",
+      "-DEVRM_NATIVE_MATERIAL_UBO=1",
+      "-DEVRM_NATIVE_VERTEX_PULL=1",
+      "-DEVRM_NATIVE_SURFACE_ID=1",
+      "-DEVRM_NATIVE_MTOON_FALLBACK=1",
+      "-T",
+      "ps_6_0",
+      "-E",
+      "ps_visibility"
+    ]
+  },
+  {
+    "output": "avatar_native.mtoon-fallback.gbuffer.spv",
+    "source": "shaders/avatar_native.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.2",
+      "-fvk-use-dx-layout",
+      "-WX",
+      "-DEVRM_NATIVE_MATERIAL_UBO=1",
+      "-DEVRM_NATIVE_VERTEX_PULL=1",
+      "-DEVRM_NATIVE_SURFACE_ID=1",
+      "-DEVRM_NATIVE_MTOON_FALLBACK=1",
+      "-T",
+      "ps_6_0",
+      "-E",
+      "ps_gbuffer"
+    ]
+  },
+  {
+    "output": "avatar_native.mtoon-ordinary.vert.spv",
+    "source": "shaders/avatar_native.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.2",
+      "-fvk-use-dx-layout",
+      "-WX",
+      "-DEVRM_NATIVE_MATERIAL_UBO=1",
+      "-DEVRM_NATIVE_VERTEX_PULL=1",
+      "-DEVRM_NATIVE_SURFACE_ID=1",
+      "-T",
+      "vs_6_0",
+      "-E",
+      "vs_native"
+    ]
+  },
+  {
+    "output": "avatar_native.mtoon-ordinary.visibility.spv",
+    "source": "shaders/avatar_native.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.2",
+      "-fvk-use-dx-layout",
+      "-WX",
+      "-DEVRM_NATIVE_MATERIAL_UBO=1",
+      "-DEVRM_NATIVE_VERTEX_PULL=1",
+      "-DEVRM_NATIVE_SURFACE_ID=1",
+      "-T",
+      "ps_6_0",
+      "-E",
+      "ps_visibility"
+    ]
+  },
+  {
+    "output": "avatar_native.mtoon-ordinary.gbuffer.spv",
+    "source": "shaders/avatar_native.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.2",
+      "-fvk-use-dx-layout",
+      "-WX",
+      "-DEVRM_NATIVE_MATERIAL_UBO=1",
+      "-DEVRM_NATIVE_VERTEX_PULL=1",
+      "-DEVRM_NATIVE_SURFACE_ID=1",
+      "-T",
+      "ps_6_0",
+      "-E",
+      "ps_gbuffer"
+    ]
+  },
+  {
+    "output": "avatar_native.mtoon-enhanced.vert.spv",
+    "source": "shaders/avatar_native.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.2",
+      "-fvk-use-dx-layout",
+      "-WX",
+      "-DEVRM_NATIVE_MATERIAL_UBO=1",
+      "-DEVRM_NATIVE_VERTEX_PULL=1",
+      "-DEVRM_NATIVE_SURFACE_ID=1",
+      "-DEVRM_NATIVE_SURFACE=1",
+      "-T",
+      "vs_6_0",
+      "-E",
+      "vs_native"
+    ]
+  },
+  {
+    "output": "avatar_native.mtoon-enhanced.visibility.spv",
+    "source": "shaders/avatar_native.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.2",
+      "-fvk-use-dx-layout",
+      "-WX",
+      "-DEVRM_NATIVE_MATERIAL_UBO=1",
+      "-DEVRM_NATIVE_VERTEX_PULL=1",
+      "-DEVRM_NATIVE_SURFACE_ID=1",
+      "-DEVRM_NATIVE_SURFACE=1",
+      "-T",
+      "ps_6_0",
+      "-E",
+      "ps_visibility"
+    ]
+  },
+  {
+    "output": "avatar_native.mtoon-enhanced.gbuffer.spv",
+    "source": "shaders/avatar_native.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.2",
+      "-fvk-use-dx-layout",
+      "-WX",
+      "-DEVRM_NATIVE_MATERIAL_UBO=1",
+      "-DEVRM_NATIVE_VERTEX_PULL=1",
+      "-DEVRM_NATIVE_SURFACE_ID=1",
+      "-DEVRM_NATIVE_SURFACE=1",
+      "-T",
+      "ps_6_0",
+      "-E",
+      "ps_gbuffer"
+    ]
+  },
+  {
+    "output": "native_volume_snapshot.comp.spv",
+    "source": "shaders/native_volume_snapshot.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.1",
+      "-WX",
+      "-T",
+      "cs_6_0",
+      "-E",
+      "cs_snapshot"
+    ]
+  },
+  {
+    "output": "debug_report_capture.comp.spv",
+    "source": "shaders/debug_report_capture.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.1",
+      "-WX",
+      "-T",
+      "cs_6_0",
+      "-E",
+      "main"
+    ]
+  },
+  {
+    "output": "native_player_commit.comp.spv",
+    "source": "shaders/native_player_commit.hlsl",
+    "options": [
+      "-spirv",
+      "-fspv-target-env=vulkan1.1",
+      "-WX",
+      "-T",
+      "cs_6_0",
+      "-E",
+      "main"
+    ]
+  }
+]

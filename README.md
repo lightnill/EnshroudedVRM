@@ -6,6 +6,8 @@ The Portuguese installation guide is LEIA-ME-PT-BR.txt at the top of the player 
 
 **Active work in progress.** Avatar replacement, MToon shading, optional outlines, local voice lip sync and Kiln chainloading are working on supported builds. Reflections, matcaps, transparency and low-light shading are still being refined, HDR and frame generation are not supported yet, and lip sync/visemes for other players are not implemented yet. Brief native-character fallbacks and loading or frame-time spikes can still occur on heavy models.
 
+**Development note:** This mod is built with extensive AI coding assistance, directed, tested, and verified by the author. Full source code and exact-hash VirusTotal scan results are published with each release so anyone can inspect or rebuild it.
+
 Avatar replacement supports Enshrouded Steam build **27093864**. The optional input loader can start independently on other game builds.
 
 ## Fixed in 0.6.4.1

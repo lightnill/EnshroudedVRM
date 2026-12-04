@@ -66,6 +66,8 @@ struct InstanceState {
     PFN_vkDestroyInstance destroy{};
     uint32_t api_version = VK_API_VERSION_1_0;
     bool active=false;
+    std::atomic<bool> unhooked_command_resolved{false};
+    std::atomic<bool> unhooked_command_logged{false};
     std::mutex surface_mutex;
     std::unordered_map<VkSurfaceKHR,HWND> surfaces;
 };
@@ -79,6 +81,7 @@ struct DeviceState {
     std::atomic<uint64_t> frame_count{0};
     bool remove_player_light=false;
     std::atomic<bool> player_light_noticed{false};
+    std::atomic<bool> unhooked_command_logged{false};
     evrm::RuntimeHookTiming hook_timing;
     evrm::DebugReportGpuInfo report_gpu;
     std::shared_ptr<evrm::GpuProbe> probe;
@@ -242,12 +245,48 @@ void native_after_forwarded_command(const std::shared_ptr<DeviceState>& state,Vk
     if(state&&state->native&&name&&std::strncmp(name,"vkCmdDraw",9)==0)
         timed_native(state,evrm::RuntimeHookKind::NativeWork,[&](auto& native){native.after_native_draw(command);});
 }
+inline std::uint64_t current_thread_id() noexcept {
+    return static_cast<std::uint64_t>(GetCurrentThreadId());
+}
+void unhooked_device_command_resolved(const std::shared_ptr<DeviceState>& state, const char* name, const char* source) noexcept {
+    if (!state || !state->deferred) return;
+    const auto releases = state->deferred->disable_deferral(current_thread_id());
+    for (const auto& released : releases) {
+        const auto view = released.release.begin.call_view();
+        if (state->native) state->native->before_rendering(released.command, view, name);
+        released.begin(released.command, &view);
+        ++state->deferred_releases;
+    }
+    if (!state->unhooked_command_logged.exchange(true, std::memory_order_acq_rel)) {
+        try {
+            evrm::log_event(std::string("deferred-rendering.coverage-lost source=") + source +
+                            " command=" + (name ? name : "unknown"));
+        } catch (...) {}
+    }
+}
+void unhooked_instance_command_resolved(const std::shared_ptr<InstanceState>& state, const char* name) noexcept {
+    if (!state) return;
+    state->unhooked_command_resolved.store(true, std::memory_order_release);
+    std::vector<std::shared_ptr<DeviceState>> matching;
+    try {
+        std::lock_guard<std::mutex> guard(state_mutex);
+        for (const auto& entry : devices)
+            if (entry.second && entry.second->parent == state) matching.push_back(entry.second);
+    } catch (...) {}
+    if (!state->unhooked_command_logged.exchange(true, std::memory_order_acq_rel)) {
+        try {
+            evrm::log_event(std::string("deferred-rendering.coverage-lost source=instance command=") +
+                            (name ? name : "unknown"));
+        } catch (...) {}
+    }
+    for (const auto& device : matching) unhooked_device_command_resolved(device, name, "instance");
+}
 void native_begin_rendering(const std::shared_ptr<DeviceState>& state, VkCommandBuffer command,
                             const VkRenderingInfo* info, PFN_vkCmdBeginRendering exact_next) noexcept {
     native_before_command(state, command);
     if (state && state->native && info) state->native->incoming_rendering(command, *info);
     if (!state || !state->deferred || !info ||
-        !state->deferred->begin_rendering(command, *info, exact_next, true)) {
+        !state->deferred->begin_rendering(command, *info, exact_next, true, current_thread_id())) {
         if (state && state->native) state->native->rendering_unavailable(command);
         exact_next(command, info);
     }
@@ -452,7 +491,8 @@ EVRM_EXPORT VkResult VKAPI_CALL vkCreateDevice(
         }catch(...){evrm::log_event("mod-menu.initialization-unavailable");}
         try {
             if (startup.ready()) {
-                if (evrm::rendering_command_coverage_supported(parent->api_version, features)) {
+                if (!parent->unhooked_command_resolved.load(std::memory_order_acquire) &&
+                    evrm::rendering_command_coverage_supported(parent->api_version, features)) {
                     const auto get_families = reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
                         parent->get_proc(parent->handle, "vkGetPhysicalDeviceQueueFamilyProperties"));
                     uint32_t count = 0;
@@ -498,10 +538,13 @@ EVRM_EXPORT VkResult VKAPI_CALL vkCreateDevice(
                 evrm::log_event(replacement?"native-replacement.enabled development-only; shared-commit; opaque-mask-only":"native-additive.enabled original-body-retained; invalid-history; opaque-mask-only");
             }
         } catch (...) { evrm::log_event("native-additive.initialization.failed original rendering retained"); }
+        const auto inserted = state;
         {
             std::lock_guard<std::mutex> guard(state_mutex);
             devices.emplace(dispatch_key(*device), std::move(state));
         }
+        if (parent->unhooked_command_resolved.load(std::memory_order_acquire))
+            unhooked_device_command_resolved(inserted, "instance-pre-create", "instance");
         evrm::log_event("device.created");
         if(startup.ready()){
             evrm::initialize_voice_inputs();
@@ -721,14 +764,17 @@ EVRM_EXPORT PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance insta
     if(!state->active)return state->get_proc(instance,name);
     if(!std::strcmp(name,"vkCreateWin32SurfaceKHR")&&state->get_proc(instance,name))return as_proc(vkCreateWin32SurfaceKHR);
     if(!std::strcmp(name,"vkDestroySurfaceKHR")&&state->get_proc(instance,name))return as_proc(vkDestroySurfaceKHR);
-#define EVRM_INSTANCE_HOOK(name_) if (std::strcmp(name, #name_) == 0 && state->get_proc(instance, name)) return as_proc(name_);
+#define EVRM_INSTANCE_HOOK(name_) if (std::strcmp(name, #name_) == 0) return state->get_proc(instance, name) ? as_proc(name_) : nullptr;
     EVRM_DEVICE_HOOK_NAMES(EVRM_INSTANCE_HOOK)
     EVRM_GRAPHICS_HOOK_NAMES(EVRM_INSTANCE_HOOK)
     EVRM_TRACE_HOOK_NAMES(EVRM_INSTANCE_HOOK)
     EVRM_FORWARD_COMMAND_HOOK_NAMES(EVRM_INSTANCE_HOOK)
 #undef EVRM_INSTANCE_HOOK
-    if (std::strcmp(name, "vkQueuePresentKHR") == 0 && state->get_proc(instance, name)) return as_proc(vkQueuePresentKHR);
-    return state->get_proc(instance, name);
+    if (std::strcmp(name, "vkQueuePresentKHR") == 0) return state->get_proc(instance, name) ? as_proc(vkQueuePresentKHR) : nullptr;
+    const auto next = state->get_proc(instance, name);
+    if (next && evrm::command_recording_symbol_name(name))
+        unhooked_instance_command_resolved(state, name);
+    return next;
 }
 
 EVRM_EXPORT PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(VkDevice device, const char* name) {
@@ -737,7 +783,7 @@ EVRM_EXPORT PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(VkDevice device, c
     const auto state = device_state(device);
     if (!state) return nullptr;
     if(!state->parent->active && std::strcmp(name,"vkDestroyDevice"))return state->get_proc(device,name);
-#define EVRM_DEVICE_HOOK(name_) if (std::strcmp(name, #name_) == 0 && state->get_proc(device, name)) return as_proc(name_);
+#define EVRM_DEVICE_HOOK(name_) if (std::strcmp(name, #name_) == 0) return state->get_proc(device, name) ? as_proc(name_) : nullptr;
     EVRM_DEVICE_HOOK_NAMES(EVRM_DEVICE_HOOK)
     EVRM_GRAPHICS_HOOK_NAMES(EVRM_DEVICE_HOOK)
     EVRM_TRACE_HOOK_NAMES(EVRM_DEVICE_HOOK)
@@ -748,7 +794,10 @@ EVRM_EXPORT PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(VkDevice device, c
     if (std::strcmp(name, "vkUpdateDescriptorSetWithTemplateKHR") == 0 && state->get_proc(device, "vkUpdateDescriptorSetWithTemplate")) return as_proc(vkUpdateDescriptorSetWithTemplate);
     if (std::strcmp(name, "vkDestroyDevice") == 0) return as_proc(vkDestroyDevice);
     if (std::strcmp(name, "vkQueuePresentKHR") == 0 && state->present) return as_proc(vkQueuePresentKHR);
-    return state->get_proc(device, name);
+    const auto next = state->get_proc(device, name);
+    if (next && evrm::command_recording_symbol_name(name))
+        unhooked_device_command_resolved(state, name, "device");
+    return next;
 }
 
 EVRM_EXPORT PFN_vkVoidFunction VKAPI_CALL evrmGetPhysicalDeviceProcAddr(VkInstance instance, const char* name) {

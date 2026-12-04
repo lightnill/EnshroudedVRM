@@ -1,4 +1,4 @@
-EnshroudedVRM 0.6.4 — current bugs and incomplete features
+EnshroudedVRM 0.6.4.1 — current bugs and incomplete features
 
 This implementation is still buggy and incomplete. It is not at the intended
 quality/stability level. There is no Preview suffix in the release name.

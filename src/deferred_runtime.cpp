@@ -22,30 +22,14 @@ bool rendering_command_coverage_supported(std::uint32_t version,const DeviceFeat
        observation.enabled_extensions.size()>device_feature_extension_limit||
        observation.declared_extension_count!=observation.enabled_extensions.size())return false;
     if(!version)version=VK_API_VERSION_1_0;
-    // Core patch revisions do not add command entry points.
+    // Core patch revisions do not add command entry points. Core 1.0-1.4 vkCmd*
+    // commands are statically hooked; extension vkCmd* entry points are guarded
+    // dynamically at vkGetDeviceProcAddr / vkGetInstanceProcAddr resolution time.
     if(VK_API_VERSION_VARIANT(version)!=0||VK_API_VERSION_MAJOR(version)!=1||VK_API_VERSION_MINOR(version)>4)return false;
-    // ID2 adds presentation metadata; wait2 adds only the host command
-    // vkWaitForPresent2KHR. Neither adds a command-buffer recording entry.
-    // These latency/presentation extensions add no command-buffer recording
-    // entry points. Submission metadata still passes the separate strict
-    // native submit checks; accepting a name here never bypasses those checks.
-    static constexpr std::array<std::string_view,26> allowed{{
-        "VK_KHR_swapchain","VK_KHR_swapchain_maintenance1","VK_EXT_shader_demote_to_helper_invocation",
-        "VK_KHR_shader_non_semantic_info","VK_KHR_dynamic_rendering","VK_EXT_memory_priority",
-        "VK_EXT_pageable_device_local_memory","VK_EXT_memory_budget","VK_KHR_external_semaphore_win32",
-        "VK_KHR_external_memory_win32","VK_EXT_image_robustness","VK_KHR_device_group",
-        "VK_KHR_robustness2","VK_EXT_mesh_shader","VK_KHR_acceleration_structure",
-        "VK_KHR_deferred_host_operations","VK_KHR_ray_query","VK_NVX_binary_import",
-        "VK_NVX_image_view_handle","VK_KHR_buffer_device_address","VK_KHR_push_descriptor",
-        "VK_KHR_present_id2","VK_KHR_present_wait2",
-        "VK_NV_low_latency2","VK_KHR_present_id","VK_KHR_timeline_semaphore"
-    }};
-    for(const auto& extension:observation.enabled_extensions) {
-        const std::string_view name(extension.data(),extension.size());bool found=false;
-        for(const auto candidate:allowed)if(name==candidate){found=true;break;}
-        if(!found)return false;
-    }
     return true;
+}
+bool command_recording_symbol_name(const char* name) noexcept {
+    return name&&std::strncmp(name,"vkCmd",5)==0&&name[5]!='\0';
 }
 bool rendering_scope_sensitive(const char* name) noexcept {
     if(!name)return true;
@@ -70,7 +54,7 @@ DeferredRenderingRuntime::Command* DeferredRenderingRuntime::find_command(VkComm
     return nullptr;
 }
 void DeferredRenderingRuntime::reset_recording(Command& command) noexcept {
-    command.pending.discard();command.begin=nullptr;
+    command.pending.discard();command.begin=nullptr;command.owner_thread=0;
     command.recording=false;command.rendering_active=false;command.tainted=false;command.one_time=false;
 }
 void DeferredRenderingRuntime::retire(Command& command) noexcept {
@@ -157,15 +141,16 @@ void DeferredRenderingRuntime::command_end(VkCommandBuffer handle,VkResult) noex
     }catch(...){}
 }
 bool DeferredRenderingRuntime::begin_rendering(VkCommandBuffer handle,const VkRenderingInfo& info,
-                                               PFN_vkCmdBeginRendering entry,bool external_eligible) noexcept {
+                                               PFN_vkCmdBeginRendering entry,bool external_eligible,
+                                               std::uint64_t caller_thread) noexcept {
     try {
         std::lock_guard<std::mutex> lock(mutex_);auto* command=find_command(handle);
         if(!command||!command->recording)return false;
         const bool nested=command->rendering_active;command->rendering_active=true;
         if(nested){command->tainted=true;return false;}
-        if(!external_eligible||!entry||!command->primary||!command->pool_eligible||command->tainted)return false;
+        if(deferral_disabled_.load(std::memory_order_acquire)||!external_eligible||!entry||!command->primary||!command->pool_eligible||command->tainted)return false;
         if(!command->pending.try_defer(info,true))return false;
-        command->begin=entry;return true;
+        command->begin=entry;command->owner_thread=caller_thread;return true;
     }catch(...){return false;}
 }
 std::optional<NativeRenderingRelease> DeferredRenderingRuntime::before(VkCommandBuffer handle,DeferredRenderingCommand kind,bool taint) noexcept {
@@ -174,9 +159,32 @@ std::optional<NativeRenderingRelease> DeferredRenderingRuntime::before(VkCommand
         if(taint)command->tainted=true;
         if(command->tainted||!command->recording||!command->rendering_active)kind=DeferredRenderingCommand::other;
         auto release=command->pending.before(kind);if(!release)return {};
-        const auto entry=command->begin;command->begin=nullptr;
+        const auto entry=command->begin;command->begin=nullptr;command->owner_thread=0;
         return NativeRenderingRelease{handle,entry,std::move(*release)};
     }catch(...){return {};}
+}
+std::vector<NativeRenderingRelease> DeferredRenderingRuntime::disable_deferral(std::uint64_t caller_thread) noexcept {
+    std::vector<NativeRenderingRelease> releases;
+    try {
+        std::lock_guard<std::mutex> lock(mutex_);
+        deferral_disabled_.store(true,std::memory_order_release);
+        std::size_t flush_count=0;
+        for(auto& command:commands_)if(command.handle){
+            command.tainted=true;
+            if(caller_thread&&command.owner_thread==caller_thread&&command.pending.pending())++flush_count;
+        }
+        releases.reserve(flush_count);
+        for(auto& command:commands_)if(command.handle&&caller_thread&&command.owner_thread==caller_thread&&command.pending.pending()){
+            if(auto release=command.pending.before(DeferredRenderingCommand::other)){
+                const auto entry=command.begin;command.begin=nullptr;command.owner_thread=0;
+                releases.push_back(NativeRenderingRelease{command.handle,entry,std::move(*release)});
+            }
+        }
+    }catch(...){deferral_disabled_.store(true,std::memory_order_release);}
+    return releases;
+}
+bool DeferredRenderingRuntime::deferral_disabled() const noexcept {
+    return deferral_disabled_.load(std::memory_order_acquire);
 }
 void DeferredRenderingRuntime::rendering_ended(VkCommandBuffer handle) noexcept {
     try {

@@ -1,4 +1,4 @@
-# EnshroudedVRM 0.6.4
+# EnshroudedVRM 0.6.4.1
 
 Play Enshrouded as your VRM avatar. By **lightnill**.
 
@@ -6,9 +6,11 @@ The Portuguese installation guide is LEIA-ME-PT-BR.txt at the top of the player 
 
 **Active work in progress.** Avatar replacement, MToon shading, optional outlines, local voice lip sync and Kiln chainloading are working on supported builds. Reflections, matcaps, transparency and low-light shading are still being refined, HDR and frame generation are not supported yet, and lip sync/visemes for other players are not implemented yet. Brief native-character fallbacks and loading or frame-time spikes can still occur on heavy models.
 
-**Development note:** This mod is built with extensive AI coding assistance, directed, tested, and verified by the author. Full source code and exact-hash VirusTotal scan results are published with each release so anyone can inspect or rebuild it.
-
 Avatar replacement supports Enshrouded Steam build **27093864**. The optional input loader can start independently on other game builds.
+
+## Fixed in 0.6.4.1
+
+Replaced the static Vulkan device-extension allowlist with a dynamic unhooked `vkCmd*` resolution guard so non-recording vendor extensions such as AMD Anti-Lag (`VK_AMD_anti_lag`) no longer leave avatars stuck on "Preparing model...".
 
 ## New in 0.6.4
 
@@ -41,9 +43,9 @@ For world avatars with both opaque or cutout and alpha-blended materials, the mo
 
 ## Install and play
 
-1. Use **EnshroudedVRM-0.6.4.zip**.
+1. Use **EnshroudedVRM-0.6.4.1.zip**.
 2. Close Enshrouded. In Steam, choose **Manage > Browse local files** and find **enshrouded.exe**.
-3. Back up personal VRMs and %LOCALAPPDATA%\EnshroudedVRM\State. When updating a manual 0.5.0, 0.6.0, 0.6.1, 0.6.2 or 0.6.3 install, overwrite all package files together. The game saves and shader caches can stay in place. If returning to 0.5.0 later, restore your matching settings backup before launch. The older runtime can overwrite profiles saved by 0.6.x.
+3. Back up personal VRMs and %LOCALAPPDATA%\EnshroudedVRM\State. When updating a manual 0.5.0, 0.6.0, 0.6.1, 0.6.2, 0.6.3 or 0.6.4 install, overwrite all package files together. The game saves and shader caches can stay in place. If returning to 0.5.0 later, restore your matching settings backup before launch. The older runtime can overwrite profiles saved by 0.6.x.
 
 4. **If you use Kiln**, follow **Optional early chain loading with Kiln** below. Keep Kiln’s **dinput8.dll** in place, use **EnshroudedVRM.dll** and **dinput8-chain.ini**, then continue at step 5. **For standalone installation**, first check which mod owns dinput8.dll. If another mod already owns **dinput8.dll**, preserve that file as **dinput8.chainload.dll** in the same game folder before installing the mod. Do not overwrite an existing chainload file or rename an unidentified DLL. Replace an older EnshroudedVRM dinput8.dll directly; do not chain it. Then extract the complete ZIP and copy the new **dinput8.dll** and the entire **EnshroudedVRM** folder beside **enshrouded.exe**. Avoid a duplicated folder level. The Portuguese guide at the ZIP root is optional documentation.
 5. Launch normally through Steam and press **F8** (or **Fn + F8** on some laptops). Choose a player, disable **No model replacement**, and use **Browse...** or the model list. The original character stays visible until the model is ready.

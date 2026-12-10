@@ -22,7 +22,7 @@ using Cursor=decltype(&SetCursor);using Def=decltype(&DefWindowProcW);
 using Capture=decltype(&SetCapture);using Release=decltype(&ReleaseCapture);
 struct Functions {Raw raw=nullptr;Clip clip=nullptr;Warp warp=nullptr;Cursor cursor=nullptr;Def def=nullptr;Capture capture=nullptr;Release release=nullptr;};
 Functions originals;
-std::array<bool,3> chained_input{};
+std::bitset<7> chained_input{};
 template<class Function>Function procedure_address(HMODULE module,const char* name)noexcept {
     const auto address=GetProcAddress(module,name);Function result=nullptr;
     static_assert(sizeof result==sizeof address);std::memcpy(&result,&address,sizeof result);return result;
@@ -94,9 +94,18 @@ BOOL real_warp(int x,int y)noexcept {
 }
 HCURSOR real_cursor(HCURSOR cursor)noexcept {
 #ifdef EVRM_MOD_INPUT_TESTING
-    (void)cursor;++counters.cursor_sets;return nullptr;
+    ++counters.cursor_sets;return chained_input[3]?originals.cursor(cursor):nullptr;
 #else
     return originals.cursor(cursor);
+#endif
+}
+void set_menu_arrow()noexcept {
+    // The visible F8 cursor belongs to VRM. Kiln may suppress game SetCursor
+    // calls. Use our own DLL's USER32 import while VRM owns the cursor.
+#ifdef EVRM_MOD_INPUT_TESTING
+    ++counters.cursor_sets;
+#else
+    SetCursor(LoadCursorW(nullptr,MAKEINTRESOURCEW(32512)));
 #endif
 }
 int show_cursor(bool visible)noexcept {
@@ -115,14 +124,14 @@ HWND capture_window()noexcept {
 }
 HWND real_capture(HWND window)noexcept {
 #ifdef EVRM_MOD_INPUT_TESTING
-    const auto before=test_capture;test_capture=window;return before;
+    const auto before=test_capture;test_capture=window;return chained_input[5]?originals.capture(window):before;
 #else
     return originals.capture(window);
 #endif
 }
 BOOL real_release()noexcept {
 #ifdef EVRM_MOD_INPUT_TESTING
-    test_capture=nullptr;return TRUE;
+    test_capture=nullptr;return chained_input[6]?originals.release():TRUE;
 #else
     return originals.release();
 #endif
@@ -254,7 +263,7 @@ bool initialize_imports(){
     std::vector<void*> expected={reinterpret_cast<void*>(originals.raw),reinterpret_cast<void*>(originals.clip),reinterpret_cast<void*>(originals.warp),reinterpret_cast<void*>(originals.cursor),reinterpret_cast<void*>(originals.def),reinterpret_cast<void*>(originals.capture),reinterpret_cast<void*>(originals.release)};
     std::vector<void*> replacements={reinterpret_cast<void*>(&game_raw),reinterpret_cast<void*>(&game_clip),reinterpret_cast<void*>(&game_warp),reinterpret_cast<void*>(&game_cursor),reinterpret_cast<void*>(&game_default),reinterpret_cast<void*>(&game_capture),reinterpret_cast<void*>(&game_release)};
     std::bitset<14> found;std::vector<Import> pending;
-    auto downstream=originals;std::array<bool,3> chained{};HMODULE chained_provider=nullptr;
+    auto downstream=expected;decltype(chained_input) chained;HMODULE chained_provider=nullptr;
     for(unsigned d=0;d<128&&std::size_t(d+1)*sizeof(IMAGE_IMPORT_DESCRIPTOR)<=directory.Size;++d){
         IMAGE_IMPORT_DESCRIPTOR descriptor{};if(!image_copy(image,directory.VirtualAddress+d*sizeof descriptor,&descriptor,sizeof descriptor,limit))return false;
         if(!descriptor.Name)break;
@@ -272,15 +281,13 @@ bool initialize_imports(){
             for(unsigned k=0;k<names.size();++k)if(!std::strcmp(text.data(),names[k])){
                 auto* pointer=reinterpret_cast<void*>(value.u1.Function);
                 if(pointer!=expected[k]&&pointer!=replacements[k]) {
-                    const auto provider=k<3?known_input_provider(pointer):nullptr;
+                    const auto provider=k<chained.size()?known_input_provider(pointer):nullptr;
                     if(!provider) {
                         char detail[192];std::snprintf(detail,sizeof detail,"mod-menu.input-import-refused api=%s expected=%p actual=%p",names[k],expected[k],pointer);
                         log_event(detail);return false;
                     }
                     chained[k]=true;chained_provider=provider;
-                    if(k==0)downstream.raw=reinterpret_cast<Raw>(pointer);
-                    else if(k==1)downstream.clip=reinterpret_cast<Clip>(pointer);
-                    else downstream.warp=reinterpret_cast<Warp>(pointer);
+                    downstream[k]=pointer;
                 }
                 if(pending.size()>=16)return false;
                 pending.push_back({reinterpret_cast<void**>(reinterpret_cast<std::uint8_t*>(image)+target),pointer,replacements[k]});found.set(k);
@@ -289,7 +296,11 @@ bool initialize_imports(){
     }
     for(unsigned k=0;k<names.size();++k)if(!found[k])return false;
     // Publish validated downstream targets before any game import can call us.
-    originals=downstream;chained_input=chained;
+    originals={reinterpret_cast<Raw>(downstream[0]),reinterpret_cast<Clip>(downstream[1]),
+        reinterpret_cast<Warp>(downstream[2]),reinterpret_cast<Cursor>(downstream[3]),
+        reinterpret_cast<Def>(downstream[4]),reinterpret_cast<Capture>(downstream[5]),
+        reinterpret_cast<Release>(downstream[6])};
+    chained_input=chained;
     for(const auto& entry:pending){if(entry.expected==entry.replacement)continue;
         DWORD protection=0;if(!VirtualProtect(entry.slot,sizeof(void*),PAGE_READWRITE,&protection))return false;
         const auto observed=InterlockedCompareExchangePointer(reinterpret_cast<PVOID volatile*>(entry.slot),entry.replacement,entry.expected);
@@ -312,7 +323,7 @@ void begin_cursor(Window& state){
     state.clip_null=false;
     state.cursor_owned=true;state.capturing.store(true,std::memory_order_release);
     state.game_capture=capture_window();if(state.game_capture==state.handle)real_release();
-    real_clip(nullptr);real_cursor(LoadCursorW(nullptr,MAKEINTRESOURCEW(32512)));
+    real_clip(nullptr);set_menu_arrow();
     for(unsigned n=0;n<32;++n){++state.show_calls;const auto visible=show_cursor(true);
 #ifdef EVRM_MOD_INPUT_TESTING
         if(test_cursor_failure==2)continue;
@@ -471,7 +482,7 @@ LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM w,LPARAM l)noexcept {
         if(message==WM_MOUSEWHEEL||message==WM_MOUSEHWHEEL){const auto delta=SHORT(HIWORD(w))/float(WHEEL_DELTA);
             const auto change=state->input.wheel(message==WM_MOUSEHWHEEL?delta:0,message==WM_MOUSEWHEEL?delta:0,time);apply(*state,change);if(change.suppress)return 0;}
         if(state->input.open()){
-            if(message==WM_SETCURSOR){real_cursor(LoadCursorW(nullptr,MAKEINTRESOURCEW(32512)));return TRUE;}
+            if(message==WM_SETCURSOR){set_menu_arrow();return TRUE;}
             if(message==WM_MOUSEMOVE||message==WM_CHAR||message==WM_SYSCHAR||message==WM_UNICHAR||message==WM_INPUT_DEVICE_CHANGE)return 0;
         }
         return CallWindowProcW(state->previous,window,message,w,l);
@@ -495,7 +506,7 @@ bool mod_input_attach(HWND window,std::uint64_t* admission)noexcept {
             const auto start=std::chrono::steady_clock::now();imports_ready=initialize_imports();
             const auto us=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count();
             char detail[160];std::snprintf(detail,sizeof detail,"mod-menu.input-init ready=%u validation-us=%lld chained=%u",imports_ready?1u:0u,
-                static_cast<long long>(us),unsigned(chained_input[0])+unsigned(chained_input[1])+unsigned(chained_input[2]));log_event(detail);
+                static_cast<long long>(us),unsigned(chained_input.count()));log_event(detail);
         });
         if(!imports_ready){log_event("mod-menu.input-unavailable reason=game-imports");return false;}
         if(!close_message)close_message=RegisterWindowMessageW(L"EnshroudedVRM.CloseMenu.1");

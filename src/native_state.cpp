@@ -349,7 +349,17 @@ struct NativeState::Impl{
     std::map<VkCommandBuffer,Command> commands;
     std::array<std::string,2> native_pipeline_observations;
     std::uint64_t generation(){if(next_generation==std::numeric_limits<std::uint64_t>::max())throw std::bad_alloc();return next_generation++;}
-    void advance_buffer_epoch(){if(buffers_epoch==std::numeric_limits<std::uint64_t>::max())throw std::bad_alloc();++buffers_epoch;}
+    void retire_buffer(VkBuffer handle){
+        const auto found=buffers.find(handle);
+        if(found==buffers.end())return;
+        // Skin, mesh and instance data are storage bindings. A fresh handle
+        // cannot retire a captured pose, but replacement must check the old usage.
+        if(found->second.usage&VK_BUFFER_USAGE_STORAGE_BUFFER_BIT){
+            if(buffers_epoch==std::numeric_limits<std::uint64_t>::max())throw std::bad_alloc();
+            ++buffers_epoch;
+        }
+        buffers.erase(found);
+    }
     template<class Map,class Key,class Value>void store(Map& map,Key key,Value&& value,std::size_t limit=cap){
         if(map.find(key)==map.end() && map.size()>=limit)throw std::bad_alloc();
         map.insert_or_assign(key,std::forward<Value>(value));
@@ -831,10 +841,10 @@ bool NativeState::sampler_descriptor_current(const NativeSamplerDescriptor& ref)
 }
 bool NativeState::sampler_metadata_available()const noexcept{return impl_&&impl_->read<bool>([&]{return impl_->samplers.available()&&impl_->sampler_descriptors_available;});}
 void NativeState::buffer_created(VkBuffer h,const VkBufferCreateInfo& i)noexcept{
-    if(impl_)impl_->write([&]{impl_->advance_buffer_epoch();impl_->buffers.erase(h);if(h && i.sType==VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO && !i.pNext && !i.flags && i.size && i.usage)
+    if(impl_)impl_->write([&]{impl_->retire_buffer(h);if(h && i.sType==VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO && !i.pNext && !i.flags && i.size && i.usage)
         impl_->store(impl_->buffers,h,Impl::Buffer{i.size,i.usage,impl_->generation()});});
 }
-void NativeState::buffer_destroyed(VkBuffer h)noexcept{if(impl_)impl_->write([&]{impl_->advance_buffer_epoch();impl_->buffers.erase(h);});}
+void NativeState::buffer_destroyed(VkBuffer h)noexcept{if(impl_)impl_->write([&]{impl_->retire_buffer(h);});}
 NativeBufferBinding NativeState::buffer(VkBuffer h)const noexcept{
     if(!impl_)return {};
     return impl_->read<NativeBufferBinding>([&]{const auto it=impl_->buffers.find(h);if(it==impl_->buffers.end())return NativeBufferBinding{};

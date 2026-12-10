@@ -21,7 +21,7 @@
 
 namespace evrm {
 namespace {
-constexpr std::uint32_t encoder_rva=0x71f290,call_rva=0xab586c;
+constexpr std::uint32_t encoder_rva=0x71f960,call_rva=0xab5adc;
 struct Handle {
     HANDLE value=INVALID_HANDLE_VALUE;
     ~Handle(){if(value!=INVALID_HANDLE_VALUE)CloseHandle(value);}

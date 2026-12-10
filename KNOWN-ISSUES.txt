@@ -1,10 +1,10 @@
-EnshroudedVRM 0.6.4.1 — current bugs and incomplete features
+EnshroudedVRM 0.6.4.2 — current bugs and incomplete features
 
 This implementation is still buggy and incomplete. It is not at the intended
 quality/stability level. There is no Preview suffix in the release name.
 
-Avatar replacement supports Steam game build 27093864. The reference executable has SHA256
-12360f808cd3116e4169269e7f8ffd012cdb37ed38956c8dbfebf3bc0bb4bc33.
+Avatar replacement supports Steam game build 27234833. The reference executable has SHA256
+598f0973a2bc5752f0e9ce1f70a5fccbe1387f9b9a0a19100b8aa80dabdf21d6.
 Use 0.6.3 for Steam build 27063612. Keep each release’s files together.
 
 SHADERS / IMPORTER

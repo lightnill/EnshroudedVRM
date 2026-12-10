@@ -1,6 +1,6 @@
-# Build EnshroudedVRM 0.6.4.1 on Windows x64
+# Build EnshroudedVRM 0.6.4.2 on Windows x64
 
-This source export targets Enshrouded Steam build **27093864**. It includes the C and C++ sources for the Vulkan runtime and input loader, the HLSL sources for all 49 shaders, and the third-party code used by the runtime. The release reuses the input loader and licensed voice library supplied in the player ZIP.
+This source export targets Enshrouded Steam build **27234833**. It includes the C and C++ sources for the Vulkan runtime and input loader, the HLSL sources for all 49 shaders, and the third-party code used by the runtime. The release reuses the input loader and licensed voice library supplied in the player ZIP.
 
 ## Toolchain
 
@@ -11,7 +11,7 @@ Use an x64 Native Tools environment for Visual Studio 2022 with MSVC v143 **14.4
 | `vulkan_core.h` | `4b685532492d1cec371141e1da0018fcddf84916dc2bee8c5254bfb98509f1d5` |
 | `vk_layer.h` | `5ad88b2b4108855d6c53d81da654a5663953e2102fb1f6e3ba47b2d7f8c95ade` |
 | `dxc.exe` | `aa7965b3763d9c710baaa5a28cedcc633449962a75d1391d161a85304a41b3e2` |
-| `EnshroudedVRM-0.6.4.1.zip` | `6ee7c48831c0a3bb1709941ef6899867db775bd188bdff9b0b360277ce81cf33` |
+| `EnshroudedVRM-0.6.4.2.zip` | `f81b1cdfeb0c909cf6bfbe4c7e55295be73cc0172884010795cefcce59902c40` |
 
 ## Runtime
 

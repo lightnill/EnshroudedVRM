@@ -39,7 +39,7 @@ Library load_library()noexcept {
         if(file.value==INVALID_HANDLE_VALUE||GetFileType(file.value)!=FILE_TYPE_DISK||
             !GetFileInformationByHandleEx(file.value,FileAttributeTagInfo,&attributes,sizeof attributes)||
             (attributes.FileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY))||
-            !GetFileSizeEx(file.value,&size)||size.QuadPart!=40471800)return result;
+            !GetFileSizeEx(file.value,&size)||size.QuadPart<=0||size.QuadPart>64*1024*1024)return result;
         std::vector<std::uint8_t> bytes(std::size_t(size.QuadPart));DWORD read=0;
         if(!ReadFile(file.value,bytes.data(),DWORD(bytes.size()),&read,nullptr)||read!=bytes.size())return result;
         static constexpr detail::Sha256Digest expected{{0xf2,0x0e,0x7b,0xcb,0x50,0xf1,0x59,0x1e,0x1c,0x4f,0xdf,0x5f,0xb1,0x6c,0xed,0xa8,

@@ -9,6 +9,9 @@
 #include <string>
 #include <utility>
 #include <vector>
+#ifdef EVRM_DEV_HELPER
+#include "dev_capture_lifetime.hpp"
+#endif
 
 namespace evrm {
 struct NativeOwnerMemory {
@@ -29,12 +32,22 @@ struct NativeOwnerImage {
     std::uint32_t steam_build_id=0; // observed installed build; zero is unavailable
     std::array<std::uint8_t,32> sha256{};
 };
+inline std::string native_image_observation(std::uint64_t size,std::uint32_t timestamp){
+    return " observed-image-size="+std::to_string(size)+" observed-timestamp="+std::to_string(timestamp);
+}
+// Borrowed synchronous output only. These targets are never ownership evidence.
+struct NativeOwnerSystemObservation {
+    const char* name=nullptr;
+    std::uint64_t expected_rva=0,observed=0;
+};
+using NativeOwnerSystemObservations=std::array<NativeOwnerSystemObservation,3>;
 struct NativeOwnerLimits {
     std::size_t max_read=65536, max_bytes=64*1024*1024, max_calls=100000;
     std::uint64_t max_milliseconds=15000;
+    NativeOwnerSystemObservations* system_observations=nullptr;
 };
 enum class NativeOwnerObservationPhase:std::uint8_t {
-    none,adapter,image,owners,registry,census,equipment,services,models,capture_verify,submission_verify
+    none,adapter,image,owners,registry,census,equipment,services,models,capture_verify,submission_verify,system_function
 };
 enum class NativeOwnerFailureLocation:std::uint8_t {
     none,validation,precheck,range,budget,read,postcheck,compare,finalcheck,internal
@@ -58,6 +71,8 @@ struct NativeOwnerGuard {
     std::vector<std::uint8_t> bytes;
     // Diagnostic provenance only. It never affects guard acceptance.
     NativeOwnerObservationPhase capture_phase=NativeOwnerObservationPhase::none;
+    // Only explicitly classified startup data may skip submission reads.
+    bool capture_only=false;
 };
 // Geometry only: no current bytes, read results, budget or ownership permission.
 // A sealed bank can share this layout; each verification owns its fresh scratch.
@@ -69,20 +84,20 @@ struct NativeOwnerReadBatchPlan {
     std::vector<Group> groups;
     std::size_t exact_bytes=0,data_bytes=0;
     bool valid=false;
-    // ordered must contain every guard in ascending address order. The bank's
-    // existing address index supplies this without another sort.
+    // ordered contains the selected guards in ascending address order.
+    // Lookup keys always refer to the original, complete guard bank.
     template<class Entries>
     static NativeOwnerReadBatchPlan prepare(const std::vector<NativeOwnerGuard>& saved,
                                             std::size_t max_read,const Entries& ordered){
-        if(saved.size()<64||saved.size()>16384)return {};
+        if(ordered.size()<2||saved.size()>16384)return {};
         NativeOwnerReadBatchPlan plan;
-        for(const auto& guard:saved){const auto size=guard.bytes.size();
+        for(const auto& entry:ordered){const auto& guard=saved[entry.ordinal];const auto size=guard.bytes.size();
             // A malformed later guard must not preempt an earlier mismatch.
             if(!size||size>max_read||guard.address<0x10000||guard.address>=0x800000000000ULL||
                size>0x800000000000ULL-guard.address||size>64*1024*1024-plan.exact_bytes)return {};
             plan.exact_bytes+=size;
         }
-        plan.lookup.assign(saved.size(),absent);plan.groups.reserve(512);
+        plan.lookup.assign(saved.size(),absent);plan.groups.reserve(std::min<std::size_t>(512,ordered.size()/2));
         const auto window=std::min<std::size_t>(max_read,65536);
         std::size_t first=0,count=0;std::uint64_t start=0,end=0;
         auto finish=[&](std::size_t last){
@@ -112,6 +127,8 @@ class NativeOwnerGuards {
         struct Entry {std::uint64_t address=0,prefix_end=0;std::size_t ordinal=0;};
         std::vector<Entry> entries;
         NativeOwnerReadBatchPlan batches;
+        std::vector<std::size_t> submission;
+        NativeOwnerReadBatchPlan submission_batches;
     };
     std::shared_ptr<const Storage> saved_;
     std::shared_ptr<const AddressIndex> index_;
@@ -131,7 +148,17 @@ public:
             // Publish the completed lookup before optional batch allocations.
             // Failure to plan must retain both the owned bank and its index.
             index_=index;
+            if(index->entries.size()!=saved_->size())return;
             index->batches=NativeOwnerReadBatchPlan::prepare(*saved_,65536,index->entries);
+            const auto count=std::count_if(saved_->begin(),saved_->end(),[](const auto& g){return !g.capture_only;});
+            if(!count||std::size_t(count)==saved_->size())return;
+            // Build locally so allocation failure can never publish a partial selection.
+            std::vector<std::size_t> ordinals;ordinals.reserve(count);
+            for(std::size_t i=0;i<saved_->size();++i)if(!(*saved_)[i].capture_only)ordinals.push_back(i);
+            std::vector<AddressIndex::Entry> ordered;ordered.reserve(count);
+            for(const auto& entry:index->entries)if(!(*saved_)[entry.ordinal].capture_only)ordered.push_back(entry);
+            index->submission_batches=NativeOwnerReadBatchPlan::prepare(*saved_,65536,ordered);
+            index->submission=std::move(ordinals);
         }catch(...){/* Optional acceleration never changes the owned byte bank. */}
     }
     const Storage& view()const noexcept {static const Storage empty;return saved_?*saved_:empty;}
@@ -141,8 +168,13 @@ public:
     auto end()const noexcept{return view().end();}
     const NativeOwnerGuard& operator[](std::size_t index)const noexcept{return view()[index];}
     const NativeOwnerGuard& back()const noexcept{return view().back();}
-    const NativeOwnerReadBatchPlan* read_batch_plan(std::size_t max_read)const noexcept{
-        return max_read==65536&&index_&&index_->batches.valid?&index_->batches:nullptr;
+    const std::vector<std::size_t>* submission_ordinals()const noexcept{
+        return index_&&!index_->submission.empty()?&index_->submission:nullptr;
+    }
+    const NativeOwnerReadBatchPlan* read_batch_plan(std::size_t max_read,bool submission=false)const noexcept{
+        if(max_read!=65536||!index_)return nullptr;
+        const auto& plan=submission&&submission_ordinals()?index_->submission_batches:index_->batches;
+        return plan.valid?&plan:nullptr;
     }
     // First original guard covering all requested owned bytes. This lookup
     // grants no live address validity; zero-sized requests have no result.
@@ -167,6 +199,9 @@ struct NativeOwnerModel {
 struct NativePlayerExclusionProof;
 // Owned observations, never an atomic lifetime lease or proof of GPU mapping.
 struct NativeOwnerCandidate {
+#ifdef EVRM_DEV_HELPER
+    DevCaptureLifetime dev_origin;
+#endif
     NativeOwnerImage image;
     std::uint64_t root=0, client=0, controller=0, main=0, execution=0, registry=0, entity_manager=0;
     std::uint64_t local_player_data=0;
@@ -216,7 +251,7 @@ bool capture_native_player_owner(const NativeOwnerMemory&,const NativeOwnerImage
                                  std::string&,const NativeOwnerLimits& = {},NativeOwnerObservationStats* stats=nullptr) noexcept;
 bool capture_native_owner(const NativeOwnerMemory&, const NativeOwnerImage&, NativeOwnerCandidate&,
                           std::string&, const NativeOwnerLimits& = {},NativeOwnerObservationStats* stats=nullptr) noexcept;
-// Clears candidate on failure. Checks every retained owned guard; no payload reads.
+// Clears on failure. Submission checks live guards in original bank order.
 bool revalidate_native_player_owners(const NativeOwnerMemory&,std::vector<NativeOwnerCandidate>&,std::string&,
                                      const NativeOwnerLimits& = {},NativeOwnerObservationStats* stats=nullptr,
                                      std::vector<std::uint8_t>* read_workspace=nullptr) noexcept;
@@ -224,7 +259,7 @@ bool revalidate_native_owner(const NativeOwnerMemory&, NativeOwnerCandidate&, st
                              const NativeOwnerLimits& = {},NativeOwnerObservationStats* stats=nullptr) noexcept;
 
 // Externally synchronized. Retains owned immutable guards, never an ownership
-// lease: all guards are freshly read before reuse and again at submission.
+// lease: cache reuse verifies the full bank. Submission rereads live ownership.
 struct NativeOwnerCachePrefix;
 class NativeOwnerCache {
     NativeOwnerCandidate cached_;

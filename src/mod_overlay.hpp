@@ -5,6 +5,14 @@
 #include <windows.h>
 #include <memory>
 namespace evrm {
+enum class OverlayShape { Supported, Layers, Protected, ColorSpace, Transform };
+inline OverlayShape mod_overlay_shape(const VkSwapchainCreateInfoKHR& info)noexcept {
+    if(info.imageArrayLayers!=1)return OverlayShape::Layers;
+    if(info.flags&VK_SWAPCHAIN_CREATE_PROTECTED_BIT_KHR)return OverlayShape::Protected;
+    if(info.imageColorSpace!=VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)return OverlayShape::ColorSpace;
+    if(info.preTransform!=VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)return OverlayShape::Transform;
+    return OverlayShape::Supported;
+}
 bool mod_menu_device_supported(const VkDeviceCreateInfo&)noexcept;
 struct ModOverlayPresentation {
     mutable VkPresentInfoKHR present{};
@@ -24,8 +32,11 @@ public:
     // is forwarded, and Present is given no semaphore or fence of the menu's.
     ModOverlay(VkInstance,VkPhysicalDevice,VkDevice,PFN_vkGetInstanceProcAddr,PFN_vkGetDeviceProcAddr,PFN_vkSetDeviceLoaderData,bool enabled,VkImageLayout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,bool present_fences=true);
     ~ModOverlay();
-    void swapchain_created(const SwapchainState&,HWND,bool eligible)noexcept;
+    void swapchain_created(const SwapchainState&,HWND,OverlayShape)noexcept;
     void swapchain_destroyed(VkSwapchainKHR)noexcept;
+#ifdef EVRM_DEV_HELPER
+    std::uint64_t input_admission(VkSwapchainKHR)noexcept;
+#endif
     void acquired(VkSwapchainKHR,std::uint32_t,VkResult)noexcept;
     bool retries_present(const VkPresentInfoKHR&)noexcept;
     void before_present(VkQueue,std::uint32_t family,const VkPresentInfoKHR&,bool consumed,bool accessible,const ModMenuStatus&,ModOverlayPresentation&)noexcept;

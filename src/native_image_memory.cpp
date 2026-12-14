@@ -1,4 +1,5 @@
 #include "native_image_memory.hpp"
+#include "runtime_log.hpp"
 #include <array>
 #include <cmath>
 #include <limits>
@@ -121,16 +122,26 @@ void NativeImageMemory::changed(const Binding& range,VkImage exclude,VkBuffer ex
     }
 }
 void NativeImageMemory::uncertain_locked(VkDeviceMemory memory)noexcept{
+    // Unknown objects taint only the allocation they bind. Without its identity,
+    // every cached exclusivity proof could overlap the unobserved binding.
     if(!memory){disable_at(NativeImageDisableReason::unknown_memory_or_binding);return;}
     const auto found=memories_.find(memory);if(found==memories_.end())return;
     found->second.uncertain=true;
     Binding all;all.memory=memory;all.memory_generation=found->second.generation;all.attempted=true;changed(all);
 }
+void NativeImageMemory::log_table_peaks()const noexcept{
+    try{
+        std::lock_guard<std::mutex> lock(mutex_);
+        memories_usage_.log_peak(log_event);
+        images_usage_.log_peak(log_event);
+        buffers_usage_.log_peak(log_event);
+    }catch(...){}
+}
 void NativeImageMemory::memory_created(VkDeviceMemory handle,const VkMemoryAllocateInfo& info)noexcept{
     try{
         std::lock_guard<std::mutex> lock(mutex_);if(disabled_||!handle)return;
         memories_.erase(handle);
-        if(memories_.size()>=record_cap){disable_at(NativeImageDisableReason::allocation_census);return;}
+        if(!memories_usage_.has_room(memories_.size(),log_event))return;
         Memory m;if(!next_generation(m.generation))return;
         m.size=info.allocationSize;m.type=info.memoryTypeIndex;AllocationFacts facts;
         m.ordinary=ordinary_allocation(info,facts)&&m.type<properties_.memoryTypeCount;
@@ -140,6 +151,7 @@ void NativeImageMemory::memory_created(VkDeviceMemory handle,const VkMemoryAlloc
         if(facts.image){const auto i=images_.find(facts.image);if(i==images_.end())m.ordinary=false;else m.dedicated_generation=i->second.generation;}
         if(facts.buffer){const auto i=buffers_.find(facts.buffer);if(i==buffers_.end())m.ordinary=false;else m.dedicated_generation=i->second.generation;}
         memories_.emplace(handle,m);
+        memories_usage_.observed(memories_.size());
     }catch(...){disable_at(NativeImageDisableReason::metadata_exception);}
 }
 void NativeImageMemory::memory_destroyed(VkDeviceMemory handle)noexcept{
@@ -149,7 +161,7 @@ void NativeImageMemory::image_created(VkImage handle,const VkImageCreateInfo& in
     try{
         std::lock_guard<std::mutex> lock(mutex_);if(disabled_||!handle)return;
         const auto old=images_.find(handle);if(old!=images_.end()){changed(old->second.binding,handle);unindex(old->second.binding,true);images_.erase(old);}
-        if(images_.size()>=image_record_cap){disable_at(NativeImageDisableReason::image_census);return;}
+        if(!images_usage_.has_room(images_.size(),log_event))return;
         Object o;if(!next_generation(o.generation))return;
         constexpr VkImageCreateFlags no_ordinary=VK_IMAGE_CREATE_SPARSE_BINDING_BIT|VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT|VK_IMAGE_CREATE_SPARSE_ALIASED_BIT|VK_IMAGE_CREATE_DISJOINT_BIT;
         o.creation_flags=info.flags;if(info.sType==VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO&&info.pNext)o.creation_extension=static_cast<const VkBaseInStructure*>(info.pNext)->sType;
@@ -158,6 +170,7 @@ void NativeImageMemory::image_created(VkImage handle,const VkImageCreateInfo& in
         o.target=o.query_safe&&info.imageType==VK_IMAGE_TYPE_3D&&info.tiling==VK_IMAGE_TILING_OPTIMAL&&info.samples==VK_SAMPLE_COUNT_1_BIT&&
             !(info.flags&~VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT)&&(info.usage&VK_IMAGE_USAGE_SAMPLED_BIT)&&info.mipLevels==1&&info.arrayLayers==1;
         images_.emplace(handle,o);
+        images_usage_.observed(images_.size());
     }catch(...){disable_at(NativeImageDisableReason::metadata_exception);}
 }
 void NativeImageMemory::image_destroyed(VkImage handle)noexcept{
@@ -167,11 +180,12 @@ void NativeImageMemory::buffer_created(VkBuffer handle,const VkBufferCreateInfo&
     try{
         std::lock_guard<std::mutex> lock(mutex_);if(disabled_||!handle)return;
         const auto old=buffers_.find(handle);if(old!=buffers_.end()){changed(old->second.binding,VK_NULL_HANDLE,handle);unindex(old->second.binding,false);buffers_.erase(old);}
-        if(buffers_.size()>=record_cap){disable_at(NativeImageDisableReason::buffer_census);return;}
+        if(!buffers_usage_.has_room(buffers_.size(),log_event))return;
         Object o;if(!next_generation(o.generation))return;o.logical_bytes=info.size;
         constexpr VkBufferCreateFlags sparse=VK_BUFFER_CREATE_SPARSE_BINDING_BIT|VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT|VK_BUFFER_CREATE_SPARSE_ALIASED_BIT;
         o.query_safe=info.sType==VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO&&!info.pNext&&!(info.flags&sparse)&&info.size&&info.size<=size_cap;
         buffers_.emplace(handle,o);
+        buffers_usage_.observed(buffers_.size());
     }catch(...){disable_at(NativeImageDisableReason::metadata_exception);}
 }
 void NativeImageMemory::buffer_destroyed(VkBuffer handle)noexcept{
@@ -278,7 +292,7 @@ bool NativeImageMemory::token(VkImage handle,NativeImageBacking& out)const noexc
     const auto& object=i->second;const auto& b=object.binding;const auto a=memories_.find(b.memory);
     if(a==memories_.end()||a->second.generation!=b.memory_generation||!a->second.ordinary||a->second.uncertain||
        !(a->second.properties&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)||
-       (a->second.properties&(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_PROTECTED_BIT|VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT)))return false;
+       (a->second.properties&(VK_MEMORY_PROPERTY_PROTECTED_BIT|VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT)))return false;
     if(object.strict_alias_revision!=object.revision){
         // conflict() rejects every different allocation/generation. These
         // mutex-protected lists contain all remaining candidates, not a proof.
@@ -339,7 +353,7 @@ bool NativeImageMemory::allocation_token(VkImage handle,NativeImageAllocationBin
     const auto& object=i->second;const auto& b=object.binding;const auto a=memories_.find(b.memory);
     if(a==memories_.end()||a->second.generation!=b.memory_generation||!a->second.ordinary||a->second.uncertain||
        !(a->second.properties&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)||
-       (a->second.properties&(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_PROTECTED_BIT|VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT)))return false;
+       (a->second.properties&(VK_MEMORY_PROPERTY_PROTECTED_BIT|VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT)))return false;
     // This deliberately does not exclude any competing object binding. The
     // caller still owes the covering-producer/immediate-copy proof.
     out={handle,b.memory,object.generation,b.memory_generation,object.revision,b.offset,b.bytes,a->second.type};return true;

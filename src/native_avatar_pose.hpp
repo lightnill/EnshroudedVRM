@@ -26,11 +26,7 @@ struct NativeAvatarPose {
 };
 
 // Failure is atomic: no vertices, indices or draws accompany an error.
-// History requires valid matching vertex/index/draw layout. The caller resets
-// history when switching assets or reactivating an avatar (identity is external).
-NativeAvatarPose make_native_avatar_pose(const vrm::Avatar& avatar,
-    const vrm::RetargetResult& pose, const NativeAvatarPose* previous = nullptr) noexcept;
-NativeAvatarPose make_native_avatar_pose(const vrm::Avatar& avatar,
-    const vrm::RetargetResult& pose, const NativeAvatarPose* previous, bool surface) noexcept;
+// The initial GPU layout starts previous positions at the current position.
+NativeAvatarPose make_native_avatar_pose(const vrm::Avatar& avatar,const vrm::RetargetResult& pose) noexcept;
 
 } // namespace evrm

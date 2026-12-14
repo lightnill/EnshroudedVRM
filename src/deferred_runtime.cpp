@@ -1,4 +1,6 @@
 #include "deferred_runtime.hpp"
+#include "runtime_log.hpp"
+#include <algorithm>
 #include <cstring>
 #include <string_view>
 #include <utility>
@@ -19,14 +21,11 @@ bool rendering_independent_state(const char* name) noexcept {
 }
 bool rendering_command_coverage_supported(std::uint32_t version,const DeviceFeaturesObservation& observation) noexcept {
     if(!observation.complete||observation.status!=DeviceFeatureStatus::ok||
-       observation.enabled_extensions.size()>device_feature_extension_limit||
        observation.declared_extension_count!=observation.enabled_extensions.size())return false;
     if(!version)version=VK_API_VERSION_1_0;
-    // Core patch revisions do not add command entry points. Core 1.0-1.4 vkCmd*
-    // commands are statically hooked; extension vkCmd* entry points are guarded
-    // dynamically at vkGetDeviceProcAddr / vkGetInstanceProcAddr resolution time.
-    if(VK_API_VERSION_VARIANT(version)!=0||VK_API_VERSION_MAJOR(version)!=1||VK_API_VERSION_MINOR(version)>4)return false;
-    return true;
+    // Unhooked vkCmd* entries, including newer core commands, dynamically
+    // disable deferral at vkGetDeviceProcAddr / vkGetInstanceProcAddr.
+    return VK_API_VERSION_VARIANT(version)==0&&VK_API_VERSION_MAJOR(version)==1;
 }
 bool command_recording_symbol_name(const char* name) noexcept {
     return name&&std::strncmp(name,"vkCmd",5)==0&&name[5]!='\0';
@@ -69,7 +68,12 @@ void DeferredRenderingRuntime::pool_created(VkCommandPool handle,const VkCommand
         std::lock_guard<std::mutex> lock(mutex_);if(!handle)return;
         retire_pool_commands(handle);auto* found=find_pool(handle);
         if(!found)for(auto& pool:pools_)if(!pool.handle){found=&pool;break;}
-        if(!found)return;
+        if(!found){
+            if(!std::exchange(pool_limit_logged_,true))log_event_lazy([&]{
+                return "deferred-rendering.table-full table=command-pools capacity="+std::to_string(pools_.size());
+            });
+            return;
+        }
         constexpr auto supported=VK_COMMAND_POOL_CREATE_TRANSIENT_BIT|VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
         constexpr auto required=VK_QUEUE_GRAPHICS_BIT|VK_QUEUE_COMPUTE_BIT;
         found->handle=handle;found->family=info.queueFamilyIndex;found->eligible=info.sType==VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO&&!info.pNext&&
@@ -98,14 +102,23 @@ void DeferredRenderingRuntime::allocated(const VkCommandBufferAllocateInfo& info
             (info.level==VK_COMMAND_BUFFER_LEVEL_PRIMARY||info.level==VK_COMMAND_BUFFER_LEVEL_SECONDARY)&&pool;
         // Metadata stays bounded even when a legal native array is larger.
         // Matching old identities must still retire anywhere in that array.
+        if(info.commandBufferCount>max_commands&&!std::exchange(allocation_limit_logged_,true))log_event_lazy([&]{
+            return "deferred-rendering.allocation-declined count="+std::to_string(info.commandBufferCount)+
+                " limit="+std::to_string(max_commands);
+        });
         for(std::uint32_t i=0;i<info.commandBufferCount;++i) {
             const auto handle=handles[i];if(!handle)continue;
             if(auto* old=find_command(handle))retire(*old);
             if(!supported)continue;
-            for(auto& command:commands_)if(!command.handle) {
-                command.handle=handle;command.pool=info.commandPool;
-                command.primary=info.level==VK_COMMAND_BUFFER_LEVEL_PRIMARY;command.pool_eligible=pool->eligible;command.family=pool->family;break;
+            auto slot=std::find_if(commands_.begin(),commands_.end(),[](const Command& command){return !command.handle;});
+            if(slot==commands_.end()){
+                if(!std::exchange(command_limit_logged_,true))log_event_lazy([&]{
+                    return "deferred-rendering.table-full table=command-buffers capacity="+std::to_string(commands_.size());
+                });
+                continue;
             }
+            slot->handle=handle;slot->pool=info.commandPool;
+            slot->primary=info.level==VK_COMMAND_BUFFER_LEVEL_PRIMARY;slot->pool_eligible=pool->eligible;slot->family=pool->family;
         }
     }catch(...){}
 }

@@ -1,5 +1,6 @@
 #include "native_state.hpp"
 #include "native_binding_table.hpp"
+#include "runtime_log.hpp"
 #include "native_cube_upload.hpp"
 #include "sha256.hpp"
 #include <algorithm>
@@ -13,6 +14,9 @@
 #include <new>
 #include <sstream>
 #include <utility>
+#include <unordered_map>
+#include <stdexcept>
+#include <type_traits>
 
 namespace evrm {
 bool NativeRasterState::matches(VkExtent2D extent)const noexcept{
@@ -247,33 +251,87 @@ std::uint64_t native_view_front_statistics[2]{};
 #endif
 struct NativeState::Impl{
     struct Buffer{VkDeviceSize size=0;VkBufferUsageFlags usage=0;std::uint64_t generation=0;};
-    struct Layout{std::map<std::uint32_t,NativeSamplerToken> immutable_samplers;std::map<std::uint32_t,VkDescriptorSetLayoutBinding> bindings;std::map<std::uint32_t,VkDescriptorBindingFlags> flags;std::uint64_t generation=0;std::uint32_t dynamic_count=0;};
+    struct HandleHash{
+        template<class H>std::size_t operator()(H h)const noexcept{
+            // Fold high product bits down for aligned handles and MSVC's low-bit bucket mask.
+            const auto mixed=std::uint64_t(reinterpret_cast<std::uintptr_t>(h))*0x9E3779B97F4A7C15ULL;
+            return static_cast<std::size_t>(mixed^(mixed>>32));
+        }
+    };
+    template<class H,class T>using Handles=std::unordered_map<H,T,HandleHash>;
+    struct BindingEntry{VkDescriptorSetLayoutBinding decl;VkDescriptorBindingFlags flags;};
+    struct Layout{
+        std::uint64_t generation=0;
+        std::uint32_t dynamic_count=0;
+        bool sampler_bindings_complete=true;
+        NativeBindingTable<NativeSamplerToken> immutable_samplers;
+        std::vector<BindingEntry> bindings;
+        std::array<std::int16_t,64> index{};
+        bool index_bindings(){
+            static_assert(binding_cap<=INT16_MAX);
+            index.fill(-1);
+            std::sort(bindings.begin(),bindings.end(),[](const auto& a,const auto& b){return a.decl.binding<b.decl.binding;});
+            for(std::size_t i=0;i<bindings.size();++i){
+                const auto key=bindings[i].decl.binding;
+                if(i && bindings[i-1].decl.binding==key)return false;
+                if(key<index.size())index[key]=static_cast<std::int16_t>(i);
+            }
+            return true;
+        }
+        const BindingEntry* find(std::uint32_t key)const noexcept{
+            if(key<index.size())return index[key]<0?nullptr:&bindings[index[key]];
+            const auto it=std::lower_bound(bindings.begin(),bindings.end(),key,
+                [](const auto& entry,std::uint32_t value){return entry.decl.binding<value;});
+            return it!=bindings.end() && it->decl.binding==key?&*it:nullptr;
+        }
+        const VkDescriptorSetLayoutBinding& declaration(std::uint32_t key)const{
+            if(const auto* entry=find(key))return entry->decl;
+            throw std::out_of_range("undeclared descriptor binding");
+        }
+        bool immutable(std::uint32_t key)const noexcept{return immutable_samplers.find(key)!=immutable_samplers.end();}
+    };
     struct LayoutRef{VkDescriptorSetLayout handle{};std::uint64_t generation=0;};
-    struct PipelineLayout{std::vector<LayoutRef> layouts;std::uint64_t generation=0;bool compute_word_root=false;std::uint32_t dynamic_count=0;};
+    struct PipelineLayout{std::array<LayoutRef,32> layouts{};std::uint8_t count=0;std::uint64_t generation=0;bool compute_word_root=false;std::uint32_t dynamic_count=0;};
     struct Cell{VkDescriptorBufferInfo info{};std::uint64_t generation=0;};
     struct Content{std::vector<Cell> cells;bool known=false,poisoned=false;};
     // raw_known means an exact scalar payload was observed, not usable image provenance.
     struct SampledCell{VkDescriptorImageInfo info{};NativeSampledImageView view;bool known=false,poisoned=false,raw_known=false,storage_known=false,storage_poisoned=false;};
     struct SamplerCell{NativeSamplerToken identity;bool known=false,poisoned=false;};
     struct SceneCell{VkDescriptorImageInfo info{};NativeSceneImageToken image;VkDescriptorType type=VK_DESCRIPTOR_TYPE_MAX_ENUM;bool known=false,poisoned=false;};
-    struct Set{VkDescriptorPool pool{};LayoutRef layout;std::uint64_t generation=0,version=1;bool poisoned=false,scene_poisoned=false,sampler_poisoned=false;NativeBindingTable<SamplerCell> samplers;NativeBindingTable<Content> contents;NativeBindingTable<SampledCell> sampled;NativeBindingTable<SceneCell> scene;std::array<std::uint32_t,6> rejected_update{};};
+    struct Set{VkDescriptorPool pool{};std::size_t pool_index=0;LayoutRef layout;std::uint64_t generation=0,version=1;bool poisoned=false,scene_poisoned=false,sampler_poisoned=false;NativeBindingTable<SamplerCell> samplers;NativeBindingTable<Content> contents;NativeBindingTable<SampledCell> sampled;NativeBindingTable<SceneCell> scene;std::array<std::uint32_t,6> rejected_update{};};
     struct Template{LayoutRef layout;std::vector<VkDescriptorUpdateTemplateEntry> entries;};
-    struct Shader{NativePipelineKind kind=NativePipelineKind::other;std::uint32_t bytes=0;detail::Sha256Digest digest{};};
+    struct Shader{
+        NativePipelineKind kind=NativePipelineKind::other;
+        std::uint32_t bytes=0;
+        detail::Sha256Digest digest{};
+        NativeVolumeProducerContract volume_producer{};
+    };
     struct Pipeline{NativePipelineState state;VkPipelineBindPoint point{};std::uint64_t layout_generation=0,generation=0;std::array<bool,2> raster_dynamic{};};
     struct Image{VkImageCreateInfo info{};std::uint64_t generation=0;std::vector<VkFormat> view_formats;};
     struct View{VkImageViewCreateInfo info{};std::uint64_t image_generation=0;VkImageUsageFlags usage=0;std::uint64_t generation=0;};
     struct SampledImage{VkImageType type{};VkFormat format{};VkExtent3D extent{};std::uint32_t mips=0,layers=0;VkImageUsageFlags usage=0;std::uint64_t generation=0;VkImageCreateFlags flags=0;std::uint32_t format_count=0;std::array<VkFormat,16> formats{};};
-    struct Bind{VkPipeline pipeline{};std::uint64_t pipeline_generation=0;VkPipelineLayout layout{};std::uint64_t layout_generation=0;std::vector<std::pair<VkDescriptorSet,std::uint64_t>> sets;bool complete=false;std::vector<std::uint32_t> dynamic_offsets;};
+    struct Bind{
+        VkPipeline pipeline{};std::uint64_t pipeline_generation=0;
+        VkPipelineLayout layout{};std::uint64_t layout_generation=0;
+        std::array<std::pair<VkDescriptorSet,std::uint64_t>,32> sets{};
+        std::uint8_t count=0;
+        bool complete=false;
+        std::vector<std::uint32_t> dynamic_offsets;
+        void clear_sets()noexcept{
+            complete=false;count=0;layout=VK_NULL_HANDLE;layout_generation=0;dynamic_offsets.clear();
+        }
+    };
     struct Command{std::array<Bind,2> points;std::array<VkPipeline,2> observed_pipeline{};std::array<VkPipelineLayout,2> observed_layout{};std::array<std::array<std::uint32_t,3>,2> observed_sets{};NativeRasterState raster;NativeComputeRootValue compute_root;NativeDispatchObservation dispatch;};
     mutable std::mutex mutex;
     std::atomic<bool> available{true};
     std::uint64_t next_generation=1;
     std::uint64_t buffers_epoch=1;
-    NativeSamplerMetadata samplers;
+    NativeSamplerMetadata samplers{NativeSamplerMetadata::capacity,log_event};
     bool sampler_descriptors_available=true;
     std::size_t sampler_cell_count=0,sampler_layout_count=0;
-    static constexpr std::size_t sampler_cell_capacity=65536,sampler_layout_capacity=32768;
-    NativeSceneImageMetadata scene_images;
+    NativeTableUsage sampler_cells_usage{"native-state.sampler-cells",65536};
+    NativeTableUsage immutable_samplers_usage{"native-state.immutable-samplers",32768};
+    NativeSceneImageMetadata scene_images{NativeSceneImageMetadata::image_capacity,NativeSceneImageMetadata::view_capacity,log_event};
     NativeCubeUpload cube_upload;
     // Negative filter only: collisions cause a bounded lookup, never admission.
     // Ordinary non-cube copy/barrier hooks do not acquire the metadata mutex.
@@ -297,15 +355,16 @@ struct NativeState::Impl{
     }
     bool scene_descriptors_available=true;
     std::size_t scene_cell_count=0;
-    static constexpr std::size_t scene_cell_capacity=131072;
-    std::map<VkBuffer,Buffer> buffers;
-    std::map<VkDescriptorSetLayout,Layout> layouts;
-    std::map<VkPipelineLayout,PipelineLayout> pipeline_layouts;
-    std::map<VkDescriptorSet,Set> sets;
+    NativeTableUsage scene_cells_usage{"native-state.scene-cells",131072};
+    Handles<VkBuffer,Buffer> buffers;
+    Handles<VkDescriptorSetLayout,Layout> layouts;
+    Handles<VkPipelineLayout,PipelineLayout> pipeline_layouts;
+    Handles<VkDescriptorSet,Set> sets;
+    Handles<VkDescriptorPool,std::vector<VkDescriptorSet>> pool_sets;
     std::map<VkDescriptorUpdateTemplate,Template> templates;
     std::map<VkShaderModule,Shader> shaders;
-    std::map<VkPipeline,Pipeline> pipelines;
-    std::map<VkPipeline,std::array<bool,2>> raster_declarations;
+    Handles<VkPipeline,Pipeline> pipelines;
+    Handles<VkPipeline,std::array<bool,2>> raster_declarations;
     std::map<VkImage,Image> images;
     std::map<VkImageView,View> views;
     std::map<VkImageView,View> attachment_views;
@@ -346,8 +405,31 @@ struct NativeState::Impl{
         out.scene=scene_images.token(h);out.sampled=sampled_view(h);keys[n]={h,views_state};
         EVRM_NATIVE_VIEW_FRONT_COUNT(1);return out;
     }
-    std::map<VkCommandBuffer,Command> commands;
+    Handles<VkCommandBuffer,Command> commands;
     std::array<std::string,2> native_pipeline_observations;
+    NativeTableUsage buffers_usage{"native-state.buffers",cap};
+    NativeTableUsage layouts_usage{"native-state.layouts",cap};
+    NativeTableUsage pipeline_layouts_usage{"native-state.pipeline-layouts",cap};
+    NativeTableUsage sets_usage{"native-state.sets",16384};
+    NativeTableUsage templates_usage{"native-state.templates",cap};
+    NativeTableUsage shaders_usage{"native-state.shaders",cap};
+    NativeTableUsage pipelines_usage{"native-state.pipelines",cap};
+    NativeTableUsage raster_declarations_usage{"native-state.raster-declarations",cap};
+    NativeTableUsage images_usage{"native-state.images",cap};
+    NativeTableUsage views_usage{"native-state.views",cap};
+    NativeTableUsage attachment_views_usage{"native-state.attachment-views",cap};
+    NativeTableUsage commands_usage{"native-state.commands",command_cap};
+    NativeTableUsage volume_images_usage{"native-state.volume-images",volume_lifetime_cap};
+    NativeTableUsage volume_views_usage{"native-state.volume-views",volume_lifetime_cap};
+    void log_table_peaks()const noexcept{
+        for(const auto* usage:{&buffers_usage,&layouts_usage,&pipeline_layouts_usage,&sets_usage,
+                              &templates_usage,&shaders_usage,&pipelines_usage,&raster_declarations_usage,
+                              &images_usage,&views_usage,&attachment_views_usage,&commands_usage,
+                              &volume_images_usage,&volume_views_usage,&scene_cells_usage,&sampler_cells_usage,&immutable_samplers_usage})
+            usage->log_peak(log_event);
+        scene_images.log_table_peaks();
+        samplers.log_table_peaks();
+    }
     std::uint64_t generation(){if(next_generation==std::numeric_limits<std::uint64_t>::max())throw std::bad_alloc();return next_generation++;}
     void retire_buffer(VkBuffer handle){
         const auto found=buffers.find(handle);
@@ -360,9 +442,15 @@ struct NativeState::Impl{
         }
         buffers.erase(found);
     }
-    template<class Map,class Key,class Value>void store(Map& map,Key key,Value&& value,std::size_t limit=cap){
-        if(map.find(key)==map.end() && map.size()>=limit)throw std::bad_alloc();
-        map.insert_or_assign(key,std::forward<Value>(value));
+    template<class Map,class Key,class Value>void store(Map& map,NativeTableUsage& usage,Key key,Value&& value){
+        const auto at=map.find(key);
+        if(at!=map.end()){
+            at->second=std::forward<Value>(value);
+            return;
+        }
+        if(!usage.has_room(map.size(),log_event))return;
+        map.emplace(key,std::forward<Value>(value));
+        usage.observed(map.size());
     }
     template<class F>void write(F&& f)noexcept{
         try{std::lock_guard<std::mutex> lock(mutex);if(available)f();}catch(...){available=false;}
@@ -376,7 +464,7 @@ struct NativeState::Impl{
     }
     const PipelineLayout* pipeline_layout(VkPipelineLayout handle)const{
         const auto it=pipeline_layouts.find(handle);if(it==pipeline_layouts.end())return nullptr;
-        for(const auto& ref:it->second.layouts)if(!layout(ref))return nullptr;
+        for(std::size_t i=0;i<it->second.count;++i)if(!layout(it->second.layouts[i]))return nullptr;
         return &it->second;
     }
     // One locked write's current declaration, never retained across operations.
@@ -384,9 +472,9 @@ struct NativeState::Impl{
     struct DirectTarget{Set* set=nullptr;const Layout* declaration=nullptr;const VkDescriptorSetLayoutBinding* binding=nullptr;};
     static const VkDescriptorSetLayoutBinding* declared_span(const Layout* l,std::uint32_t binding,std::uint32_t first,std::uint32_t count,VkDescriptorType type){
         if(!l || !count || count>(buffer_type(type)?cap:opaque_cap))return nullptr;
-        const auto it=l->bindings.find(binding);
-        return it!=l->bindings.end() && it->second.descriptorType==type && descriptor_type(type) &&
-            first<=it->second.descriptorCount && count<=it->second.descriptorCount-first?&it->second:nullptr;
+        const auto it=l->find(binding);
+        return it && it->decl.descriptorType==type && descriptor_type(type) &&
+            first<=it->decl.descriptorCount && count<=it->decl.descriptorCount-first?&it->decl:nullptr;
     }
     DirectTarget direct_target(VkDescriptorSet handle,std::uint32_t binding,std::uint32_t first,std::uint32_t count,VkDescriptorType type){
         const auto it=sets.find(handle);if(it==sets.end())return {};
@@ -417,7 +505,7 @@ struct NativeState::Impl{
             if(std::find(out.formats.begin(),out.formats.begin()+out.format_count,i.format)==out.formats.begin()+out.format_count)return;
         }
         const auto index=i.imageType==VK_IMAGE_TYPE_3D?1u:0u;out.generation=generation();
-        if(index)store(sampled_images[index],h,std::move(out),volume_lifetime_cap);
+        if(index)store(sampled_images[index],volume_images_usage,h,std::move(out));
         else sampled_store(sampled_images[index],h,std::move(out),1024);
     }
     NativeSampledImageView sampled_view(VkImageView h)const{
@@ -449,7 +537,7 @@ struct NativeState::Impl{
         out.subresource=i.subresourceRange;out.usage=usage;out.image_generation=image.generation;out.view_generation=generation();
         out.image_flags=image.flags;out.image_usage=image.usage;out.image_format_count=image.format_count;out.image_formats=image.formats;
         out.image_format=image.format;out.mip_levels=image.mips;out.array_layers=image.layers;
-        if(index)store(sampled_views[index],h,std::move(out),volume_lifetime_cap);
+        if(index)store(sampled_views[index],volume_views_usage,h,std::move(out));
         else sampled_store(sampled_views[index],h,std::move(out),1024);
     }
     bool sampled_current(const SampledCell& cell)const{return cell.known&&(cell.view.usage&VK_IMAGE_USAGE_SAMPLED_BIT)&&cell.info.imageView&&sampled_layout(cell.info.imageLayout)&&same_view(cell.view,sampled_view(cell.info.imageView));}
@@ -476,6 +564,55 @@ struct NativeState::Impl{
     // not evidence of an unobserved image update; neither census can grant use.
     static bool scene_type(VkDescriptorType type){return type==VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE||type==VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;}
     void scene_forget(Set& s)noexcept{sampler_forget(s);scene_cell_count-=s.scene.size();s.scene.clear();}
+    void unlink_pool(const Set& set)noexcept{
+        const auto pool=pool_sets.find(set.pool);
+        auto& members=pool->second;
+        if(set.pool_index!=members.size()-1){
+            members[set.pool_index]=members.back();
+            sets.find(members.back())->second.pool_index=set.pool_index;
+        }
+        members.pop_back();
+        if(members.empty())pool_sets.erase(pool);
+    }
+    void erase_set(VkDescriptorSet handle)noexcept{
+        const auto old=sets.find(handle);
+        if(old==sets.end())return;
+        unlink_pool(old->second);
+        scene_forget(old->second);
+        sets.erase(old);
+    }
+    void allocate_set(VkDescriptorSet handle,VkDescriptorPool pool,LayoutRef ref){
+        const auto serial=generation();
+        // Replacements have a free slot even at the limit. Avoid probing twice below it.
+        const auto live=sets.size();
+        const bool replacing_at_limit=live>=sets_usage.limit && sets.find(handle)!=sets.end();
+        if(!sets_usage.has_room(live-replacing_at_limit,log_event))return;
+        const auto [at,inserted]=sets.try_emplace(handle);
+        auto& set=at->second;
+        auto slot=set.pool_index;
+        if(set.pool!=pool){
+            // Finish all throwing work before unlinking the old identity. A failed
+            // append must leave neither an empty pool nor a provisional set.
+            try{
+                auto& members=pool_sets[pool];
+                slot=members.size();
+                members.push_back(handle);
+            }catch(...){
+                const auto failed=pool_sets.find(pool);
+                if(failed!=pool_sets.end() && failed->second.empty())pool_sets.erase(failed);
+                if(inserted)sets.erase(at);
+                throw;
+            }
+            if(!inserted)unlink_pool(set);
+        }
+        if(!inserted){
+            scene_forget(set);
+            static_assert(std::is_nothrow_move_assignable_v<Set>);
+            set=Set{};
+        }
+        set.pool=pool;set.pool_index=slot;set.layout=ref;set.generation=serial;
+        sets_usage.observed(sets.size());
+    }
     void scene_disable()noexcept{scene_descriptors_available=false;for(auto& pair:sets)scene_forget(pair.second);}
     template<class F>void scene_observe(F&& f)noexcept{
         if(!scene_descriptors_available)return;
@@ -484,8 +621,9 @@ struct NativeState::Impl{
     void scene_poison(Set& s)noexcept{s.scene_poisoned=true;for(auto& pair:s.scene){pair.second.known=false;pair.second.poisoned=true;}}
     SceneCell* scene_slot(Set& s,std::uint32_t binding){
         const auto found=s.scene.find(binding);if(found!=s.scene.end())return &found->second;
-        if(scene_cell_count>=scene_cell_capacity){scene_disable();return nullptr;}
-        auto inserted=s.scene.emplace(binding,SceneCell{});++scene_cell_count;return &inserted.first->second;
+        // A dropped write leaves absent bindings unknown until a direct repair.
+        if(!scene_cells_usage.has_room(scene_cell_count,log_event)){s.scene_poisoned=true;return nullptr;}
+        auto inserted=s.scene.emplace(binding,SceneCell{});scene_cells_usage.observed(++scene_cell_count);return &inserted.first->second;
     }
     bool scene_current(const SceneCell& c)const{return c.known&&!c.poisoned&&scene_type(c.type)&&
         c.info.imageView==c.image.view&&!c.info.sampler&&scene_images.current(c.image);}
@@ -507,13 +645,13 @@ struct NativeState::Impl{
     void scene_copy(const VkCopyDescriptorSet& c){
         const auto dst=sets.find(c.dstSet);if(dst==sets.end())return;auto& target=dst->second;const auto src=sets.find(c.srcSet);
         if(c.sType!=VK_STRUCTURE_TYPE_COPY_DESCRIPTOR_SET||c.pNext||src==sets.end()||!set_valid(src->second)||!set_valid(target)){scene_poison(target);return;}
-        const auto* l=layout(src->second.layout);const auto declaration=l->bindings.find(c.srcBinding);
-        if(declaration==l->bindings.end()||!span(src->second,c.srcBinding,c.srcArrayElement,c.descriptorCount,declaration->second.descriptorType)||
-           !span(target,c.dstBinding,c.dstArrayElement,c.descriptorCount,declaration->second.descriptorType)||
+        const auto* l=layout(src->second.layout);const auto declaration=l->find(c.srcBinding);
+        if(!declaration||!span(src->second,c.srcBinding,c.srcArrayElement,c.descriptorCount,declaration->decl.descriptorType)||
+           !span(target,c.dstBinding,c.dstArrayElement,c.descriptorCount,declaration->decl.descriptorType)||
            (c.srcSet==c.dstSet&&c.srcBinding==c.dstBinding&&c.srcArrayElement<c.dstArrayElement+c.descriptorCount&&c.dstArrayElement<c.srcArrayElement+c.descriptorCount)){
             scene_poison(target);return;}
-        const auto type=declaration->second.descriptorType;if(!scene_type(type))return;
-        if(layout(target.layout)->bindings.at(c.dstBinding).descriptorCount!=1)return;
+        const auto type=declaration->decl.descriptorType;if(!scene_type(type))return;
+        if(layout(target.layout)->declaration(c.dstBinding).descriptorCount!=1)return;
         const auto source=src->second.scene.find(c.srcBinding);
         const bool known=source!=src->second.scene.end()&&scene_current(source->second)&&!scene_damaged(target,c.dstBinding);
         const auto retained=known?source->second:SceneCell{};auto* out=scene_slot(target,c.dstBinding);if(!out)return;
@@ -524,17 +662,17 @@ struct NativeState::Impl{
         if(t==templates.end()||!data||!layout(t->second.layout)||s->second.layout.handle!=t->second.layout.handle||
            s->second.layout.generation!=t->second.layout.generation){scene_poison(s->second);return;}
         for(const auto& e:t->second.entries){if(!scene_type(e.descriptorType))continue;
-            if(layout(s->second.layout)->bindings.at(e.dstBinding).descriptorCount!=1)continue;
+            if(layout(s->second.layout)->declaration(e.dstBinding).descriptorCount!=1)continue;
             VkDescriptorImageInfo value{};std::memcpy(&value,static_cast<const unsigned char*>(data)+e.offset,sizeof(value));
             scene_direct(h,e.dstBinding,e.dstArrayElement,e.descriptorCount,e.descriptorType,&value,true,false);}
     }
     NativeSceneImageDescriptor scene_source(const NativeBoundState& state,std::uint32_t index,std::uint32_t binding)const{
         if(!scene_descriptors_available||!scene_images.available())return {};const auto* s=current_set(state,index,false);if(!s)return {};
         for(std::uint32_t n=0;n<state.sets.size();++n)if(!current_set(state,n,false))return {};
-        const auto* l=layout(s->layout);const auto d=l->bindings.find(binding);
-        if(d==l->bindings.end()||!scene_type(d->second.descriptorType)||d->second.descriptorCount!=1)return {};
-        const auto c=s->scene.find(binding);if(c==s->scene.end()||!scene_current(c->second)||c->second.type!=d->second.descriptorType)return {};
-        return {c->second.info,c->second.image,state.sets[index],d->second.descriptorType,binding,s->generation,s->version,l->flags.at(binding)};
+        const auto* l=layout(s->layout);const auto d=l->find(binding);
+        if(!d||!scene_type(d->decl.descriptorType)||d->decl.descriptorCount!=1)return {};
+        const auto c=s->scene.find(binding);if(c==s->scene.end()||!scene_current(c->second)||c->second.type!=d->decl.descriptorType)return {};
+        return {c->second.info,c->second.image,state.sets[index],d->decl.descriptorType,binding,s->generation,s->version,d->flags};
     }
     void sampler_forget(Set& s)noexcept{sampler_cell_count-=s.samplers.size();s.samplers.clear();}
     void sampler_forget_layout(VkDescriptorSetLayout h)noexcept{
@@ -551,12 +689,16 @@ struct NativeState::Impl{
     void sampler_layout(Layout& l,const VkDescriptorSetLayoutCreateInfo& info){
         for(std::uint32_t n=0;n<info.bindingCount;++n){const auto& b=info.pBindings[n];
             if(b.descriptorType!=VK_DESCRIPTOR_TYPE_SAMPLER||b.descriptorCount!=1||!b.pImmutableSamplers)continue;
-            if(sampler_layout_count>=sampler_layout_capacity){sampler_disable();l.immutable_samplers.clear();return;}
-            l.immutable_samplers.emplace(b.binding,samplers.token(b.pImmutableSamplers[0]));++sampler_layout_count;
+            if(!immutable_samplers_usage.has_room(sampler_layout_count,log_event)){
+                // Without every immutable declaration, a write could appear to override one.
+                l.sampler_bindings_complete=false;
+                sampler_layout_count-=l.immutable_samplers.size();l.immutable_samplers.clear();return;
+            }
+            l.immutable_samplers.emplace(b.binding,samplers.token(b.pImmutableSamplers[0]));immutable_samplers_usage.observed(++sampler_layout_count);
         }
     }
     SamplerCell sampler_cell(const Set& s,std::uint32_t binding)const{
-        const auto* l=layout(s.layout);if(!l)return {};const auto i=l->immutable_samplers.find(binding);
+        const auto* l=layout(s.layout);if(!l||!l->sampler_bindings_complete)return {};const auto i=l->immutable_samplers.find(binding);
         if(i!=l->immutable_samplers.end())return {i->second,samplers.current(i->second),false};
         const auto c=s.samplers.find(binding);return c==s.samplers.end()?SamplerCell{}:c->second;
     }
@@ -566,30 +708,30 @@ struct NativeState::Impl{
     }
     SamplerCell* sampler_slot(Set& s,std::uint32_t binding){
         const auto c=s.samplers.find(binding);if(c!=s.samplers.end())return &c->second;
-        if(sampler_cell_count>=sampler_cell_capacity){sampler_disable();return nullptr;}
-        auto inserted=s.samplers.emplace(binding,SamplerCell{});++sampler_cell_count;return &inserted.first->second;
+        if(!sampler_cells_usage.has_room(sampler_cell_count,log_event)){s.sampler_poisoned=true;return nullptr;}
+        auto inserted=s.samplers.emplace(binding,SamplerCell{});sampler_cells_usage.observed(++sampler_cell_count);return &inserted.first->second;
     }
     void sampler_direct(VkDescriptorSet h,std::uint32_t binding,std::uint32_t first,std::uint32_t count,VkDescriptorType type,
                         const VkDescriptorImageInfo* value,bool valid,bool repair=true,const DirectTarget* context=nullptr){
         const auto target=context?*context:direct_target(h,binding,first,count,type);if(!target.set)return;auto& s=*target.set;
         if(!valid||!target.binding){sampler_poison(s);return;}
         if(type!=VK_DESCRIPTOR_TYPE_SAMPLER)return;const auto* l=target.declaration;
-        if(l->bindings.at(binding).descriptorCount!=1||l->immutable_samplers.count(binding))return;
+        if(!l->sampler_bindings_complete||target.binding->descriptorCount!=1||l->immutable(binding))return;
         const bool damaged=!repair&&sampler_damaged(s,binding);const auto token=value?samplers.token(value->sampler):NativeSamplerToken{};
         auto* c=sampler_slot(s,binding);if(!c)return;*c={token,!damaged&&bool(token),damaged||!token};
     }
     void sampler_copy(const VkCopyDescriptorSet& c){
         const auto dst=sets.find(c.dstSet);if(dst==sets.end())return;auto& target=dst->second;const auto src=sets.find(c.srcSet);
         if(c.sType!=VK_STRUCTURE_TYPE_COPY_DESCRIPTOR_SET||c.pNext||src==sets.end()||!set_valid(src->second)||!set_valid(target)){sampler_poison(target);return;}
-        const auto* l=layout(src->second.layout);const auto d=l->bindings.find(c.srcBinding);
-        if(d==l->bindings.end()||!span(src->second,c.srcBinding,c.srcArrayElement,c.descriptorCount,d->second.descriptorType)||
-           !span(target,c.dstBinding,c.dstArrayElement,c.descriptorCount,d->second.descriptorType)||
+        const auto* l=layout(src->second.layout);const auto d=l->find(c.srcBinding);
+        if(!d||!span(src->second,c.srcBinding,c.srcArrayElement,c.descriptorCount,d->decl.descriptorType)||
+           !span(target,c.dstBinding,c.dstArrayElement,c.descriptorCount,d->decl.descriptorType)||
            (c.srcSet==c.dstSet&&c.srcBinding==c.dstBinding&&c.srcArrayElement<c.dstArrayElement+c.descriptorCount&&c.dstArrayElement<c.srcArrayElement+c.descriptorCount)){
             sampler_poison(target);return;
         }
-        if(d->second.descriptorType!=VK_DESCRIPTOR_TYPE_SAMPLER)return;const auto* out_layout=layout(target.layout);
-        if(out_layout->bindings.at(c.dstBinding).descriptorCount!=1||out_layout->immutable_samplers.count(c.dstBinding))return;
-        const auto retained=d->second.descriptorCount==1?sampler_cell(src->second,c.srcBinding):SamplerCell{};
+        if(d->decl.descriptorType!=VK_DESCRIPTOR_TYPE_SAMPLER)return;const auto* out_layout=layout(target.layout);
+        if(!out_layout->sampler_bindings_complete||out_layout->declaration(c.dstBinding).descriptorCount!=1||out_layout->immutable(c.dstBinding))return;
+        const auto retained=d->decl.descriptorCount==1?sampler_cell(src->second,c.srcBinding):SamplerCell{};
         const bool valid=sampler_current(retained)&&!sampler_damaged(target,c.dstBinding);auto* out=sampler_slot(target,c.dstBinding);
         if(out)*out={retained.identity,valid,!valid};
     }
@@ -597,7 +739,8 @@ struct NativeState::Impl{
         const auto s=sets.find(h);if(s==sets.end())return;const auto t=templates.find(update);
         if(t==templates.end()||!data||!layout(t->second.layout)||s->second.layout.handle!=t->second.layout.handle||
            s->second.layout.generation!=t->second.layout.generation){sampler_poison(s->second);return;}
-        for(const auto& e:t->second.entries){if(e.descriptorType!=VK_DESCRIPTOR_TYPE_SAMPLER||layout(s->second.layout)->bindings.at(e.dstBinding).descriptorCount!=1||layout(s->second.layout)->immutable_samplers.count(e.dstBinding))continue;
+        if(!layout(s->second.layout)->sampler_bindings_complete)return;
+        for(const auto& e:t->second.entries){if(e.descriptorType!=VK_DESCRIPTOR_TYPE_SAMPLER||layout(s->second.layout)->declaration(e.dstBinding).descriptorCount!=1||layout(s->second.layout)->immutable(e.dstBinding))continue;
             VkDescriptorImageInfo value{};std::memcpy(&value,static_cast<const unsigned char*>(data)+e.offset,sizeof(value));
             sampler_direct(h,e.dstBinding,e.dstArrayElement,e.descriptorCount,e.descriptorType,&value,true,false);
         }
@@ -605,10 +748,10 @@ struct NativeState::Impl{
     NativeSamplerDescriptor sampler_source(const NativeBoundState& state,std::uint32_t index,std::uint32_t binding)const{
         if(!sampler_descriptors_available||!samplers.available())return {};const auto* s=current_set(state,index,false);if(!s)return {};
         for(std::uint32_t n=0;n<state.sets.size();++n)if(!current_set(state,n,false))return {};
-        const auto* l=layout(s->layout);const auto d=l->bindings.find(binding);
-        if(d==l->bindings.end()||d->second.descriptorType!=VK_DESCRIPTOR_TYPE_SAMPLER||d->second.descriptorCount!=1)return {};
+        const auto* l=layout(s->layout);const auto d=l->find(binding);
+        if(!d||d->decl.descriptorType!=VK_DESCRIPTOR_TYPE_SAMPLER||d->decl.descriptorCount!=1)return {};
         const auto c=sampler_cell(*s,binding);if(!sampler_current(c))return {};
-        return {c.identity,state.sets[index],binding,s->generation,s->version,l->flags.at(binding),l->immutable_samplers.count(binding)!=0};
+        return {c.identity,state.sets[index],binding,s->generation,s->version,d->flags,l->immutable(binding)};
     }
     bool cell(VkDescriptorType type,const VkDescriptorBufferInfo& input,Cell& output)const{
         const auto it=buffers.find(input.buffer);if(it==buffers.end() || !buffer_type(type))return false;
@@ -650,14 +793,15 @@ struct NativeState::Impl{
         if(p==pipelines.end() || p->second.generation!=b.pipeline_generation || p->second.point!=bind_point || !pipeline_valid(p->second,require_supported) ||
            !b.complete || b.layout!=p->second.state.layout)return {};
         const auto* pl=pipeline_layout(b.layout);
-        if(!pl || pl->generation!=b.layout_generation || b.sets.size()!=pl->layouts.size())return {};
+        if(!pl || pl->generation!=b.layout_generation || b.count!=pl->count)return {};
         NativeBoundState result;result.pipeline=p->second.state;
-        for(std::size_t i=0;i<b.sets.size();++i){
+        result.sets.resize(b.count);result.set_generations.resize(b.count);result.set_versions.resize(b.count);
+        for(std::size_t i=0;i<b.count;++i){
             const auto s=sets.find(b.sets[i].first);
             if(s==sets.end() || s->second.generation!=b.sets[i].second || !set_valid(s->second) || s->second.layout.handle!=pl->layouts[i].handle ||
                s->second.layout.generation!=pl->layouts[i].generation)return {};
-            result.sets.push_back(s->first);
-            result.set_generations.push_back(s->second.generation);result.set_versions.push_back(s->second.version);
+            result.sets[i]=s->first;
+            result.set_generations[i]=s->second.generation;result.set_versions[i]=s->second.version;
         }
         result.dynamic_offsets=b.dynamic_offsets;
         result.valid=true;return result;
@@ -675,8 +819,10 @@ struct NativeState::Impl{
            p->second.state.tess_control_bytes!=state.pipeline.tess_control_bytes || p->second.state.tess_control_digest!=state.pipeline.tess_control_digest ||
            p->second.state.tess_evaluation_bytes!=state.pipeline.tess_evaluation_bytes || p->second.state.tess_evaluation_digest!=state.pipeline.tess_evaluation_digest ||
            p->second.state.oit_compatible!=state.pipeline.oit_compatible || p->second.state.shadow_compatible!=state.pipeline.shadow_compatible || p->second.state.compute_bytes!=state.pipeline.compute_bytes ||
-           p->second.state.compute_digest!=state.pipeline.compute_digest)return {};
-        const auto* pl=pipeline_layout(state.pipeline.layout);if(!pl || state.sets.size()!=pl->layouts.size() ||
+           p->second.state.compute_digest!=state.pipeline.compute_digest ||
+           p->second.state.volume_producer.stage!=state.pipeline.volume_producer.stage ||
+           p->second.state.volume_producer.populate_writes!=state.pipeline.volume_producer.populate_writes)return {};
+        const auto* pl=pipeline_layout(state.pipeline.layout);if(!pl || state.sets.size()!=pl->count ||
             state.set_generations.size()!=state.sets.size() || state.set_versions.size()!=state.sets.size())return {};
         const auto set=sets.find(state.sets[index]);if(set==sets.end() || !set_valid(set->second) ||
             set->second.layout.handle!=pl->layouts[index].handle || set->second.layout.generation!=pl->layouts[index].generation ||
@@ -687,33 +833,37 @@ struct NativeState::Impl{
         const auto* current=current_set(state,index,require_supported);if(!current)return {};const auto& s=*current;
         const auto set=sets.find(state.sets[index]);const auto content=s.contents.find(binding);
         if(content==s.contents.end() || !content->second.known || content->second.cells.empty())return {};
-        const auto* l=layout(s.layout);const auto decl=l->bindings.find(binding);
-        if(decl==l->bindings.end() || !buffer_type(decl->second.descriptorType) || content->second.cells.size()!=decl->second.descriptorCount)return {};
-        if(!allow_dynamic&&decl->second.descriptorType==VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)return {};
+        const auto* l=layout(s.layout);const auto decl=l->find(binding);
+        if(!decl || !buffer_type(decl->decl.descriptorType) || content->second.cells.size()!=decl->decl.descriptorCount)return {};
+        if(!allow_dynamic&&decl->decl.descriptorType==VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)return {};
         for(const auto& c:content->second.cells){const auto b=buffers.find(c.info.buffer);if(b==buffers.end() || b->second.generation!=c.generation)return {};}
         const auto& c=content->second.cells.front();const auto& b=buffers.at(c.info.buffer);
-        return {c.info,b.size,b.usage,b.generation,s.generation,s.version,set->first,binding,l->flags.at(binding)};
+        return {c.info,b.size,b.usage,b.generation,s.generation,s.version,set->first,binding,decl->flags};
     }
     NativeStorageImageBinding storage_source(const NativeBoundState& state,std::uint32_t index,std::uint32_t binding)const{
         const auto* s=current_set(state,index,false);if(!s||s->poisoned)return {};
         // A query requires the complete observed prefix to remain current;
         // the returned token itself certifies only its selected set/resource.
         for(std::uint32_t n=0;n<state.sets.size();++n)if(!current_set(state,n,false))return {};
-        const auto* l=layout(s->layout);const auto d=l->bindings.find(binding);
-        if(d==l->bindings.end()||d->second.descriptorType!=VK_DESCRIPTOR_TYPE_STORAGE_IMAGE||d->second.descriptorCount!=1)return {};
+        const auto* l=layout(s->layout);const auto d=l->find(binding);
+        if(!d||d->decl.descriptorType!=VK_DESCRIPTOR_TYPE_STORAGE_IMAGE||d->decl.descriptorCount!=1)return {};
         const auto c=s->sampled.find(binding);if(c==s->sampled.end()||!storage_current(c->second))return {};
-        return {c->second.info,c->second.view,state.sets[index],binding,s->generation,s->version,l->flags.at(binding)};
+        return {c->second.info,c->second.view,state.sets[index],binding,s->generation,s->version,d->flags};
     }
     NativeSampledImageBinding sampled_source(const NativeBoundState& state,std::uint32_t index,std::uint32_t binding)const{
-        const auto* s=current_set(state,index,false);if(!s)return {};const auto* l=layout(s->layout);const auto d=l->bindings.find(binding);
-        if(d==l->bindings.end()||d->second.descriptorType!=VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE||d->second.descriptorCount!=1)return {};
+        const auto* s=current_set(state,index,false);if(!s)return {};const auto* l=layout(s->layout);const auto d=l->find(binding);
+        if(!d||d->decl.descriptorType!=VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE||d->decl.descriptorCount!=1)return {};
         const auto c=s->sampled.find(binding);if(c==s->sampled.end()||!sampled_current(c->second))return {};
-        return {c->second.info,c->second.view,state.sets[index],binding,s->generation,s->version,l->flags.at(binding)};
+        return {c->second.info,c->second.view,state.sets[index],binding,s->generation,s->version,d->flags};
     }
 };
 
 NativeState::NativeState():impl_(new(std::nothrow) Impl){}
 NativeState::~NativeState()=default;
+void NativeState::log_table_peaks()const noexcept{
+    if(!impl_)return;
+    try{std::lock_guard<std::mutex> lock(impl_->mutex);impl_->log_table_peaks();}catch(...){}
+}
 NativeSampledImageBinding::operator bool()const noexcept{
     return set&&set_generation&&set_version&&!info.sampler&&info.imageView&&info.imageView==view.view&&sampled_layout(info.imageLayout)&&
         view.image&&view.image_generation&&view.view_generation&&(view.usage&VK_IMAGE_USAGE_SAMPLED_BIT)&&view.samples==VK_SAMPLE_COUNT_1_BIT&&
@@ -734,8 +884,8 @@ NativeStorageImageBinding NativeState::observed_storage_image_binding(const Nati
 bool NativeState::live(const NativeStorageImageBinding& ref)const noexcept{
     return impl_&&impl_->read<bool>([&]{if(!ref)return false;const auto s=impl_->sets.find(ref.set);
         if(s==impl_->sets.end()||!impl_->set_valid(s->second)||s->second.poisoned||s->second.generation!=ref.set_generation||s->second.version!=ref.set_version)return false;
-        const auto* l=impl_->layout(s->second.layout);const auto d=l->bindings.find(ref.binding);const auto f=l->flags.find(ref.binding);
-        if(d==l->bindings.end()||d->second.descriptorType!=VK_DESCRIPTOR_TYPE_STORAGE_IMAGE||d->second.descriptorCount!=1||f==l->flags.end()||f->second!=ref.declaration_flags)return false;
+        const auto* l=impl_->layout(s->second.layout);const auto d=l->find(ref.binding);
+        if(!d||d->decl.descriptorType!=VK_DESCRIPTOR_TYPE_STORAGE_IMAGE||d->decl.descriptorCount!=1||d->flags!=ref.declaration_flags)return false;
         const auto c=s->second.sampled.find(ref.binding);return c!=s->second.sampled.end()&&impl_->storage_current(c->second)&&
             c->second.info.imageView==ref.info.imageView&&c->second.info.imageLayout==ref.info.imageLayout&&same_view(c->second.view,ref.view);});
 }
@@ -756,8 +906,8 @@ std::string NativeState::sampled_binding_diagnostic(const NativeBoundState& stat
         out<<" set="<<handle<<" setExists="<<(set!=impl_->sets.end());if(set==impl_->sets.end())return out.str();
         const auto& value=set->second;const auto* layout=impl_->layout(value.layout);
         out<<" layoutKnown="<<bool(layout)<<" setPoisoned="<<value.poisoned<<" setGeneration="<<value.generation<<" setVersion="<<value.version;
-        if(layout){const auto d=layout->bindings.find(binding);out<<" declared="<<(d!=layout->bindings.end());
-            if(d!=layout->bindings.end())out<<" type="<<d->second.descriptorType<<" declaredCount="<<d->second.descriptorCount<<" declarationFlags="<<layout->flags.at(binding);}
+        if(layout){const auto d=layout->find(binding);out<<" declared="<<bool(d);
+            if(d)out<<" type="<<d->decl.descriptorType<<" declaredCount="<<d->decl.descriptorCount<<" declarationFlags="<<d->flags;}
         const auto descriptor=impl_->available?impl_->scene_source(state,index,binding):NativeSceneImageDescriptor{};
         out<<" sceneDescriptorProvenance="<<bool(descriptor);
         if(descriptor)out<<" sceneDescriptorImage="<<descriptor.image.image<<" sceneDescriptorImageGeneration="<<descriptor.image.image_generation
@@ -800,8 +950,8 @@ NativeSceneImageDescriptor NativeState::observed_scene_image_descriptor(const Na
 bool NativeState::scene_image_descriptor_current(const NativeSceneImageDescriptor& ref)const noexcept{
     return impl_&&impl_->read<bool>([&]{if(!ref||!impl_->scene_descriptors_available)return false;const auto s=impl_->sets.find(ref.set);
         if(s==impl_->sets.end()||!impl_->set_valid(s->second)||s->second.generation!=ref.set_generation||s->second.version!=ref.set_version)return false;
-        const auto* l=impl_->layout(s->second.layout);const auto d=l->bindings.find(ref.binding);const auto f=l->flags.find(ref.binding);
-        if(d==l->bindings.end()||d->second.descriptorCount!=1||d->second.descriptorType!=ref.type||f==l->flags.end()||f->second!=ref.declaration_flags)return false;
+        const auto* l=impl_->layout(s->second.layout);const auto d=l->find(ref.binding);
+        if(!d||d->decl.descriptorCount!=1||d->decl.descriptorType!=ref.type||d->flags!=ref.declaration_flags)return false;
         const auto c=s->second.scene.find(ref.binding);if(c==s->second.scene.end()||!impl_->scene_current(c->second))return false;const auto& actual=c->second;
         return actual.type==ref.type&&actual.info.imageView==ref.info.imageView&&actual.info.imageLayout==ref.info.imageLayout&&
             actual.image.image==ref.image.image&&actual.image.view==ref.image.view&&actual.image.image_generation==ref.image.image_generation&&
@@ -820,8 +970,8 @@ NativeSampledImageBinding NativeState::observed_sampled_image_binding(const Nati
 bool NativeState::live(const NativeSampledImageBinding& ref)const noexcept{
     return impl_&&impl_->read<bool>([&]{if(!ref)return false;const auto s=impl_->sets.find(ref.set);
         if(s==impl_->sets.end()||!impl_->set_valid(s->second)||s->second.generation!=ref.set_generation||s->second.version!=ref.set_version)return false;
-        const auto* l=impl_->layout(s->second.layout);const auto d=l->bindings.find(ref.binding);const auto f=l->flags.find(ref.binding);
-        if(d==l->bindings.end()||d->second.descriptorType!=VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE||d->second.descriptorCount!=1||f==l->flags.end()||f->second!=ref.declaration_flags)return false;
+        const auto* l=impl_->layout(s->second.layout);const auto d=l->find(ref.binding);
+        if(!d||d->decl.descriptorType!=VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE||d->decl.descriptorCount!=1||d->flags!=ref.declaration_flags)return false;
         const auto c=s->second.sampled.find(ref.binding);return c!=s->second.sampled.end()&&impl_->sampled_current(c->second)&&
             c->second.info.imageView==ref.info.imageView&&c->second.info.imageLayout==ref.info.imageLayout&&same_view(c->second.view,ref.view);});
 }
@@ -833,16 +983,16 @@ NativeSamplerDescriptor NativeState::observed_sampler_descriptor(const NativeBou
 bool NativeState::sampler_descriptor_current(const NativeSamplerDescriptor& ref)const noexcept{
     return impl_&&impl_->read<bool>([&]{if(!ref||!impl_->sampler_descriptors_available||!impl_->samplers.available())return false;
         const auto s=impl_->sets.find(ref.set);if(s==impl_->sets.end()||!impl_->set_valid(s->second)||s->second.generation!=ref.set_generation||s->second.version!=ref.set_version)return false;
-        const auto* l=impl_->layout(s->second.layout);const auto d=l->bindings.find(ref.binding);const auto flags=l->flags.find(ref.binding);
-        if(d==l->bindings.end()||d->second.descriptorType!=VK_DESCRIPTOR_TYPE_SAMPLER||d->second.descriptorCount!=1||flags==l->flags.end()||flags->second!=ref.declaration_flags||
-           (l->immutable_samplers.count(ref.binding)!=0)!=ref.immutable)return false;
+        const auto* l=impl_->layout(s->second.layout);const auto d=l->find(ref.binding);
+        if(!d||d->decl.descriptorType!=VK_DESCRIPTOR_TYPE_SAMPLER||d->decl.descriptorCount!=1||d->flags!=ref.declaration_flags||
+           (l->immutable(ref.binding))!=ref.immutable)return false;
         const auto c=impl_->sampler_cell(s->second,ref.binding);return impl_->sampler_current(c)&&same_native_sampler(c.identity,ref.identity);
     });
 }
 bool NativeState::sampler_metadata_available()const noexcept{return impl_&&impl_->read<bool>([&]{return impl_->samplers.available()&&impl_->sampler_descriptors_available;});}
 void NativeState::buffer_created(VkBuffer h,const VkBufferCreateInfo& i)noexcept{
     if(impl_)impl_->write([&]{impl_->retire_buffer(h);if(h && i.sType==VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO && !i.pNext && !i.flags && i.size && i.usage)
-        impl_->store(impl_->buffers,h,Impl::Buffer{i.size,i.usage,impl_->generation()});});
+        impl_->store(impl_->buffers,impl_->buffers_usage,h,Impl::Buffer{i.size,i.usage,impl_->generation()});});
 }
 void NativeState::buffer_destroyed(VkBuffer h)noexcept{if(impl_)impl_->write([&]{impl_->retire_buffer(h);});}
 NativeBufferBinding NativeState::buffer(VkBuffer h)const noexcept{
@@ -860,14 +1010,19 @@ void NativeState::layout_created(VkDescriptorSetLayout h,const VkDescriptorSetLa
             for(std::uint32_t j=0;j<f.bindingCount;++j)if(f.pBindingFlags[j]&~VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT)return;
             flags=f.pBindingFlags;}
         Impl::Layout l;l.generation=impl_->generation();std::size_t total=0,buffers=0;
+        l.bindings.reserve(i.bindingCount);
         for(std::uint32_t j=0;j<i.bindingCount;++j){auto b=i.pBindings[j];
             if(!descriptor_type(b.descriptorType) || !b.descriptorCount || b.descriptorCount>opaque_cap-total ||
-               (buffer_type(b.descriptorType) && b.descriptorCount>cap-buffers) || !b.stageFlags || !l.bindings.emplace(b.binding,b).second)return;
+               (buffer_type(b.descriptorType) && b.descriptorCount>cap-buffers) || !b.stageFlags)return;
             total+=b.descriptorCount;if(buffer_type(b.descriptorType))buffers+=b.descriptorCount;
             if(dynamic_buffer_type(b.descriptorType))l.dynamic_count+=b.descriptorCount;
-            l.bindings.at(b.binding).pImmutableSamplers=nullptr;l.flags.emplace(b.binding,flags?flags[j]:0);}
-        impl_->sampler_observe([&]{impl_->sampler_layout(l,i);});
-        impl_->store(impl_->layouts,h,std::move(l));});
+            b.pImmutableSamplers=nullptr;
+            l.bindings.push_back({b,flags?flags[j]:0});}
+        if(!l.index_bindings())return;
+        if(!impl_->layouts_usage.has_room(impl_->layouts.size(),log_event))return;
+        auto& recorded=impl_->layouts.emplace(h,std::move(l)).first->second;
+        impl_->layouts_usage.observed(impl_->layouts.size());
+        impl_->sampler_observe([&]{impl_->sampler_layout(recorded,i);});});
 }
 void NativeState::layout_destroyed(VkDescriptorSetLayout h)noexcept{if(impl_)impl_->write([&]{impl_->sampler_forget_layout(h);impl_->layouts.erase(h);});}
 void NativeState::pipeline_layout_created(VkPipelineLayout h,const VkPipelineLayoutCreateInfo& i)noexcept{
@@ -879,25 +1034,42 @@ void NativeState::pipeline_layout_created(VkPipelineLayout h,const VkPipelineLay
         Impl::PipelineLayout l;l.generation=impl_->generation();
         l.compute_word_root=i.pushConstantRangeCount==1&&i.pPushConstantRanges[0].stageFlags==VK_SHADER_STAGE_COMPUTE_BIT&&
             i.pPushConstantRanges[0].offset==0&&i.pPushConstantRanges[0].size==4;
-        for(std::uint32_t j=0;j<i.setLayoutCount;++j){const auto it=impl_->layouts.find(i.pSetLayouts[j]);if(it==impl_->layouts.end())return;l.layouts.push_back({it->first,it->second.generation});l.dynamic_count+=it->second.dynamic_count;}
-        impl_->store(impl_->pipeline_layouts,h,std::move(l));});
+        for(std::uint32_t j=0;j<i.setLayoutCount;++j){const auto it=impl_->layouts.find(i.pSetLayouts[j]);if(it==impl_->layouts.end())return;l.layouts[l.count++]={it->first,it->second.generation};l.dynamic_count+=it->second.dynamic_count;}
+        impl_->store(impl_->pipeline_layouts,impl_->pipeline_layouts_usage,h,std::move(l));});
 }
 void NativeState::pipeline_layout_destroyed(VkPipelineLayout h)noexcept{if(impl_)impl_->write([&]{impl_->pipeline_layouts.erase(h);});}
 void NativeState::sets_allocated(const VkDescriptorSetAllocateInfo& i,const VkDescriptorSet* handles)noexcept{
-    if(impl_)impl_->write([&]{if(i.descriptorSetCount>cap || (i.descriptorSetCount && !handles)){impl_->available=false;return;}
-        for(std::uint32_t j=0;j<i.descriptorSetCount;++j){const auto old=impl_->sets.find(handles[j]);if(old!=impl_->sets.end())impl_->scene_forget(old->second);impl_->sets.erase(handles[j]);
-            if(!handles[j] || i.sType!=VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO || i.pNext || !i.descriptorPool || !i.pSetLayouts)continue;
-            const auto l=impl_->layouts.find(i.pSetLayouts[j]);if(l==impl_->layouts.end())continue;
-            Impl::Set s;s.pool=i.descriptorPool;s.layout={l->first,l->second.generation};s.generation=impl_->generation();impl_->store(impl_->sets,handles[j],std::move(s));}});
+    if(impl_)impl_->write([&]{if(i.descriptorSetCount && !handles){impl_->available=false;return;}
+        for(std::uint32_t j=0;j<i.descriptorSetCount;++j){
+            const auto handle=handles[j];
+            if(!handle || i.sType!=VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO || i.pNext || !i.descriptorPool || !i.pSetLayouts){
+                impl_->erase_set(handle);continue;
+            }
+            const auto l=impl_->layouts.find(i.pSetLayouts[j]);
+            if(l==impl_->layouts.end()){impl_->erase_set(handle);continue;}
+            impl_->allocate_set(handle,i.descriptorPool,{l->first,l->second.generation});
+        }
+    });
 }
 void NativeState::sets_freed(std::uint32_t count,const VkDescriptorSet* handles)noexcept{
-    if(impl_)impl_->write([&]{if(count>cap || (count && !handles)){impl_->available=false;return;}for(std::uint32_t i=0;i<count;++i){const auto old=impl_->sets.find(handles[i]);if(old!=impl_->sets.end())impl_->scene_forget(old->second);impl_->sets.erase(handles[i]);}});
+    if(impl_)impl_->write([&]{if(count && !handles){impl_->available=false;return;}
+        for(std::uint32_t i=0;i<count;++i)impl_->erase_set(handles[i]);});
 }
 void NativeState::pool_reset(VkDescriptorPool h)noexcept{
-    if(impl_)impl_->write([&]{for(auto it=impl_->sets.begin();it!=impl_->sets.end();)if(it->second.pool==h){impl_->scene_forget(it->second);it=impl_->sets.erase(it);}else ++it;});
+    if(impl_)impl_->write([&]{
+        const auto pool=impl_->pool_sets.find(h);
+        if(pool==impl_->pool_sets.end())return;
+        for(const auto handle:pool->second){
+            const auto set=impl_->sets.find(handle);
+            if(set==impl_->sets.end())continue;
+            impl_->scene_forget(set->second);
+            impl_->sets.erase(set);
+        }
+        impl_->pool_sets.erase(pool);
+    });
 }
 void NativeState::descriptors_written(std::uint32_t count,const VkWriteDescriptorSet* writes)noexcept{
-    if(impl_)impl_->write([&]{if(count>cap || (count && !writes)){impl_->poison_all();return;}
+    if(impl_)impl_->write([&]{if(count && !writes){impl_->poison_all();return;}
         for(std::uint32_t i=0;i<count;++i){const auto& w=writes[i];bool valid=w.sType==VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET && !w.pNext;
             if(buffer_type(w.descriptorType))valid=valid && !w.pImageInfo && !w.pTexelBufferView;
             else if(w.descriptorType==VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER || w.descriptorType==VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER)valid=valid && w.pTexelBufferView;
@@ -910,43 +1082,43 @@ void NativeState::descriptors_written(std::uint32_t count,const VkWriteDescripto
             else impl_->direct(w.dstSet,w.dstBinding,w.dstArrayElement,w.descriptorCount,w.descriptorType,w.pBufferInfo,valid,1,&target);}});
 }
 void NativeState::descriptors_copied(std::uint32_t count,const VkCopyDescriptorSet* copies)noexcept{
-    if(impl_)impl_->write([&]{if(count>cap || (count && !copies)){impl_->poison_all();return;}
+    if(impl_)impl_->write([&]{if(count && !copies){impl_->poison_all();return;}
         for(std::uint32_t i=0;i<count;++i){const auto& c=copies[i];impl_->sampler_observe([&]{impl_->sampler_copy(c);});impl_->scene_observe([&]{impl_->scene_copy(c);});const auto dst=impl_->sets.find(c.dstSet);if(dst==impl_->sets.end())continue;
             const auto src=impl_->sets.find(c.srcSet);auto& target=dst->second;
             if(c.sType!=VK_STRUCTURE_TYPE_COPY_DESCRIPTOR_SET || c.pNext || src==impl_->sets.end() || !impl_->set_valid(src->second) || !impl_->set_valid(target)){impl_->reject(target,2,c.dstBinding,c.dstArrayElement,c.descriptorCount,UINT32_MAX,7);continue;}
-            const auto* l=impl_->layout(src->second.layout);const auto decl=l->bindings.find(c.srcBinding);
-            if(decl==l->bindings.end() || !impl_->span(src->second,c.srcBinding,c.srcArrayElement,c.descriptorCount,decl->second.descriptorType) ||
-               !impl_->span(target,c.dstBinding,c.dstArrayElement,c.descriptorCount,decl->second.descriptorType)){impl_->reject(target,2,c.dstBinding,c.dstArrayElement,c.descriptorCount,UINT32_MAX,7);continue;}
+            const auto* l=impl_->layout(src->second.layout);const auto decl=l->find(c.srcBinding);
+            if(!decl || !impl_->span(src->second,c.srcBinding,c.srcArrayElement,c.descriptorCount,decl->decl.descriptorType) ||
+               !impl_->span(target,c.dstBinding,c.dstArrayElement,c.descriptorCount,decl->decl.descriptorType)){impl_->reject(target,2,c.dstBinding,c.dstArrayElement,c.descriptorCount,UINT32_MAX,7);continue;}
             if(c.srcSet==c.dstSet && c.srcBinding==c.dstBinding &&
                c.srcArrayElement<c.dstArrayElement+c.descriptorCount && c.dstArrayElement<c.srcArrayElement+c.descriptorCount){impl_->reject(target,2,c.dstBinding,c.dstArrayElement,c.descriptorCount,UINT32_MAX,7);continue;}
-            if(decl->second.descriptorType==VK_DESCRIPTOR_TYPE_STORAGE_IMAGE){
+            if(decl->decl.descriptorType==VK_DESCRIPTOR_TYPE_STORAGE_IMAGE){
                 const auto cell=src->second.sampled.find(c.srcBinding);const auto previous=target.sampled.find(c.dstBinding);
                 const bool poisoned=previous!=target.sampled.end()&&previous->second.storage_poisoned;
-                if(decl->second.descriptorCount!=1)target.sampled.erase(c.dstBinding);
+                if(decl->decl.descriptorCount!=1)target.sampled.erase(c.dstBinding);
                 else if(cell!=src->second.sampled.end()&&cell->second.raw_known&&!cell->second.poisoned){auto raw=cell->second;raw.known=false;
                     raw.storage_known=!target.poisoned&&!src->second.poisoned&&!poisoned&&impl_->storage_current(cell->second);raw.storage_poisoned=!raw.storage_known;target.sampled[c.dstBinding]=raw;}
                 else{auto& raw=target.sampled[c.dstBinding];raw.raw_known=false;raw.known=false;raw.poisoned=true;raw.storage_known=false;raw.storage_poisoned=true;}
                 impl_->bump(target);continue;
             }
-            if(decl->second.descriptorType==VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE){
+            if(decl->decl.descriptorType==VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE){
                 const auto cell=src->second.sampled.find(c.srcBinding);const auto old=target.sampled.find(c.dstBinding);
-                if(decl->second.descriptorCount!=1){target.sampled.erase(c.dstBinding);impl_->bump(target);continue;}
+                if(decl->decl.descriptorCount!=1){target.sampled.erase(c.dstBinding);impl_->bump(target);continue;}
                 if(cell==src->second.sampled.end()||!impl_->sampled_current(cell->second)||(old==target.sampled.end()&&target.poisoned)||
                    (old!=target.sampled.end()&&old->second.poisoned)){impl_->reject(target,2,c.dstBinding,c.dstArrayElement,c.descriptorCount,UINT32_MAX,7);continue;}
                 const auto retained=cell->second;target.sampled[c.dstBinding]=retained;impl_->bump(target);continue;
             }
-            if(!buffer_type(decl->second.descriptorType)){impl_->bump(target);continue;}
+            if(!buffer_type(decl->decl.descriptorType)){impl_->bump(target);continue;}
             const auto source=src->second.contents.find(c.srcBinding);
-            if(source==src->second.contents.end() || !source->second.known || source->second.cells.size()!=decl->second.descriptorCount){impl_->reject(target,2,c.dstBinding,c.dstArrayElement,c.descriptorCount,UINT32_MAX,7);continue;}
+            if(source==src->second.contents.end() || !source->second.known || source->second.cells.size()!=decl->decl.descriptorCount){impl_->reject(target,2,c.dstBinding,c.dstArrayElement,c.descriptorCount,UINT32_MAX,7);continue;}
             std::vector<Impl::Cell> cells(source->second.cells.begin()+c.srcArrayElement,source->second.cells.begin()+c.srcArrayElement+c.descriptorCount);
             bool valid=true;for(const auto& cell:cells){const auto b=impl_->buffers.find(cell.info.buffer);if(b==impl_->buffers.end() || b->second.generation!=cell.generation)valid=false;}
             if(!valid){impl_->reject(target,2,c.dstBinding,c.dstArrayElement,c.descriptorCount,UINT32_MAX,7);continue;}
-            const auto total=impl_->layout(target.layout)->bindings.at(c.dstBinding).descriptorCount;const auto old=target.contents.find(c.dstBinding);
+            const auto total=impl_->layout(target.layout)->declaration(c.dstBinding).descriptorCount;const auto old=target.contents.find(c.dstBinding);
             if((old==target.contents.end() && target.poisoned) || (old!=target.contents.end() && old->second.poisoned)){impl_->reject(target,2,c.dstBinding,c.dstArrayElement,c.descriptorCount,UINT32_MAX,7);continue;}
             auto& out=target.contents[c.dstBinding];
             if(c.dstArrayElement==0 && c.descriptorCount==total){out.cells=std::move(cells);out.known=true;}
             else if(out.known && out.cells.size()==total)std::copy(cells.begin(),cells.end(),out.cells.begin()+c.dstArrayElement);
-            else{out.known=false;out.poisoned=true;target.rejected_update={2,c.dstBinding,c.dstArrayElement,c.descriptorCount,static_cast<std::uint32_t>(decl->second.descriptorType),6};}
+            else{out.known=false;out.poisoned=true;target.rejected_update={2,c.dstBinding,c.dstArrayElement,c.descriptorCount,static_cast<std::uint32_t>(decl->decl.descriptorType),6};}
             impl_->bump(target);}});
 }
 void NativeState::template_created(VkDescriptorUpdateTemplate h,const VkDescriptorUpdateTemplateCreateInfo& i)noexcept{
@@ -955,14 +1127,14 @@ void NativeState::template_created(VkDescriptorUpdateTemplate h,const VkDescript
            i.descriptorUpdateEntryCount>binding_cap || (i.descriptorUpdateEntryCount && !i.pDescriptorUpdateEntries))return;
         const auto l=impl_->layouts.find(i.descriptorSetLayout);if(l==impl_->layouts.end())return;
         Impl::Template t;t.layout={l->first,l->second.generation};std::size_t total=0,buffers=0;
-        for(std::uint32_t j=0;j<i.descriptorUpdateEntryCount;++j){const auto e=i.pDescriptorUpdateEntries[j];const auto b=l->second.bindings.find(e.dstBinding);
+        for(std::uint32_t j=0;j<i.descriptorUpdateEntryCount;++j){const auto e=i.pDescriptorUpdateEntries[j];const auto b=l->second.find(e.dstBinding);
             const auto bytes=descriptor_size(e.descriptorType);
-            if(!descriptor_type(e.descriptorType) || b==l->second.bindings.end() || b->second.descriptorType!=e.descriptorType || !e.descriptorCount ||
+            if(!descriptor_type(e.descriptorType) || !b || b->decl.descriptorType!=e.descriptorType || !e.descriptorCount ||
                e.descriptorCount>opaque_cap-total || (buffer_type(e.descriptorType) && e.descriptorCount>cap-buffers) ||
-               e.dstArrayElement>b->second.descriptorCount || e.descriptorCount>b->second.descriptorCount-e.dstArrayElement ||
+               e.dstArrayElement>b->decl.descriptorCount || e.descriptorCount>b->decl.descriptorCount-e.dstArrayElement ||
                e.offset>template_cap-bytes || (e.descriptorCount>1 && e.stride>(template_cap-bytes-e.offset)/(e.descriptorCount-1)))return;
             total+=e.descriptorCount;if(buffer_type(e.descriptorType))buffers+=e.descriptorCount;t.entries.push_back(e);}
-        impl_->store(impl_->templates,h,std::move(t));});
+        impl_->store(impl_->templates,impl_->templates_usage,h,std::move(t));});
 }
 void NativeState::template_destroyed(VkDescriptorUpdateTemplate h)noexcept{if(impl_)impl_->write([&]{impl_->templates.erase(h);});}
 void NativeState::template_written(VkDescriptorSet h,VkDescriptorUpdateTemplate update,const void* data)noexcept{
@@ -977,7 +1149,7 @@ void NativeState::template_written(VkDescriptorSet h,VkDescriptorUpdateTemplate 
             const auto old=s->second.contents.find(e.dstBinding);
             if((old==s->second.contents.end() && s->second.poisoned) || (old!=s->second.contents.end() && old->second.poisoned)){impl_->reject(s->second,3,0,0,0,UINT32_MAX,8);return;}}
         for(const auto& e:t->second.entries){if(e.descriptorType==VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE||e.descriptorType==VK_DESCRIPTOR_TYPE_STORAGE_IMAGE){
-                if(impl_->layout(s->second.layout)->bindings.at(e.dstBinding).descriptorCount!=1){impl_->bump(s->second);continue;}
+                if(impl_->layout(s->second.layout)->declaration(e.dstBinding).descriptorCount!=1){impl_->bump(s->second);continue;}
                 VkDescriptorImageInfo value{};std::memcpy(&value,static_cast<const unsigned char*>(data)+e.offset,sizeof(value));
                 impl_->sampled_direct(h,e.dstBinding,e.dstArrayElement,e.descriptorCount,&value,true,3,e.descriptorType);continue;}
             if(!buffer_type(e.descriptorType)){impl_->bump(s->second);continue;}std::vector<VkDescriptorBufferInfo> values(e.descriptorCount);
@@ -985,17 +1157,35 @@ void NativeState::template_written(VkDescriptorSet h,VkDescriptorUpdateTemplate 
             impl_->direct(h,e.dstBinding,e.dstArrayElement,e.descriptorCount,e.descriptorType,values.data(),true,3);}});
 }
 void NativeState::shader_created(VkShaderModule h,const VkShaderModuleCreateInfo& i)noexcept{
+    bool structural=false;
     if(impl_)impl_->write([&]{impl_->shaders.erase(h);if(!h || !simple(i,VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO) || !i.pCode || i.codeSize<20 ||
         i.codeSize%4 || i.codeSize>16*1024*1024 || i.pCode[0]!=0x07230203)return;
         const auto fingerprint=detail::sha256(i.pCode,i.codeSize);
         const auto kind=classify(i.codeSize,fingerprint);
-        impl_->store(impl_->shaders,h,Impl::Shader{kind,static_cast<std::uint32_t>(i.codeSize),fingerprint});});
+        const auto bytes=static_cast<std::uint32_t>(i.codeSize);
+        auto producer=native_volume_producer(bytes,fingerprint);
+        if(producer.stage==NativeVolumeProducer::unsupported){
+            producer=native_volume_producer_spirv(i.pCode,i.codeSize/sizeof(std::uint32_t));
+            structural=producer.stage==NativeVolumeProducer::populate;
+        }
+        impl_->store(impl_->shaders,impl_->shaders_usage,h,Impl::Shader{kind,bytes,fingerprint,producer});});
+    static std::atomic_flag reported=ATOMIC_FLAG_INIT;
+    if(structural&&!reported.test_and_set(std::memory_order_relaxed))
+        log_event_lazy([&]{return "native-volume.populate-structural bytes="+std::to_string(i.codeSize);});
 }
 void NativeState::shader_destroyed(VkShaderModule h)noexcept{if(impl_)impl_->write([&]{impl_->shaders.erase(h);});}
+#ifdef EVRM_DEV_HELPER
+bool NativeState::dev_shader_fingerprint(VkShaderModule module,std::array<std::uint8_t,32>& digest)const noexcept {
+    digest={};if(!impl_)return false;
+    try{std::unique_lock<std::mutex> lock(impl_->mutex,std::try_to_lock);if(!lock.owns_lock()||!impl_->available)return false;
+        const auto found=impl_->shaders.find(module);if(found==impl_->shaders.end())return false;digest=found->second.digest;return true;
+    }catch(...){return false;}
+}
+#endif
 void NativeState::graphics_pipelines_created(std::uint32_t count,const VkGraphicsPipelineCreateInfo* infos,const VkPipeline* handles)noexcept{
-    if(impl_)impl_->write([&]{if(count>cap || (count && (!infos || !handles))){impl_->available=false;return;}
+    if(impl_)impl_->write([&]{if(count && (!infos || !handles)){impl_->available=false;return;}
         for(std::uint32_t i=0;i<count;++i){const auto h=handles[i];impl_->pipelines.erase(h);impl_->raster_declarations.erase(h);if(!h)continue;const auto& p=infos[i];const auto* l=impl_->pipeline_layout(p.layout);
-            impl_->store(impl_->raster_declarations,h,inherited_raster_declaration(p));
+            impl_->store(impl_->raster_declarations,impl_->raster_declarations_usage,h,inherited_raster_declaration(p));
             const VkPipelineShaderStageCreateInfo* vertex=nullptr;const VkPipelineShaderStageCreateInfo* fragment=nullptr;
             const VkPipelineShaderStageCreateInfo* control=nullptr;const VkPipelineShaderStageCreateInfo* evaluation=nullptr;const VkPipelineShaderStageCreateInfo* mesh=nullptr;
             bool unique=true;
@@ -1030,7 +1220,7 @@ void NativeState::graphics_pipelines_created(std::uint32_t count,const VkGraphic
             const auto& vertex_info=impl_->shaders.at(front->module);
             // Complete four-stage identities are observational only, even with a pinned body VS.
             const auto kind=p.stageCount==2&&!mesh?vertex_info.kind:NativePipelineKind::other;
-            Impl::Pipeline out;out.state={h,p.layout,kind,graphics_contract(p,kind),static_cast<std::uint32_t>(l->layouts.size())};
+            Impl::Pipeline out;out.state={h,p.layout,kind,graphics_contract(p,kind),static_cast<std::uint32_t>(l->count)};
             out.point=VK_PIPELINE_BIND_POINT_GRAPHICS;out.layout_generation=l->generation;out.generation=impl_->generation();
             out.state.generation=out.generation;
             if(mesh){out.state.mesh_bytes=vertex_info.bytes;out.state.mesh_digest=vertex_info.digest;}
@@ -1042,18 +1232,20 @@ void NativeState::graphics_pipelines_created(std::uint32_t count,const VkGraphic
             out.raster_dynamic=raster_dynamic(p);
             if(control){const auto& s=impl_->shaders.at(control->module);out.state.tess_control_bytes=s.bytes;out.state.tess_control_digest=s.digest;}
             if(evaluation){const auto& s=impl_->shaders.at(evaluation->module);out.state.tess_evaluation_bytes=s.bytes;out.state.tess_evaluation_digest=s.digest;}
-            impl_->store(impl_->pipelines,h,out);}});
+            impl_->store(impl_->pipelines,impl_->pipelines_usage,h,out);}});
 }
 void NativeState::compute_pipelines_created(std::uint32_t count,const VkComputePipelineCreateInfo* infos,const VkPipeline* handles)noexcept{
-    if(impl_)impl_->write([&]{if(count>cap || (count && (!infos || !handles))){impl_->available=false;return;}
+    if(impl_)impl_->write([&]{if(count && (!infos || !handles)){impl_->available=false;return;}
         for(std::uint32_t i=0;i<count;++i){const auto h=handles[i];impl_->pipelines.erase(h);impl_->raster_declarations.erase(h);if(!h)continue;const auto& p=infos[i];const auto* l=impl_->pipeline_layout(p.layout);
             if(!l || !simple(p,VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO) || p.basePipelineHandle || !stage(p.stage,VK_SHADER_STAGE_COMPUTE_BIT))continue;
             const auto s=impl_->shaders.find(p.stage.module);if(s==impl_->shaders.end())continue;
             const auto kind=s->second.kind==NativePipelineKind::lighting?NativePipelineKind::lighting:NativePipelineKind::other;
             if(kind==NativePipelineKind::lighting && !stage(p.stage,VK_SHADER_STAGE_COMPUTE_BIT,"cs_main"))continue;
-            Impl::Pipeline out;out.state={h,p.layout,kind,true,static_cast<std::uint32_t>(l->layouts.size())};
+            Impl::Pipeline out;out.state={h,p.layout,kind,true,static_cast<std::uint32_t>(l->count)};
             out.point=VK_PIPELINE_BIND_POINT_COMPUTE;out.layout_generation=l->generation;out.generation=impl_->generation();
-            out.state.generation=out.generation;out.state.compute_bytes=s->second.bytes;out.state.compute_digest=s->second.digest;impl_->store(impl_->pipelines,h,out);}});
+            out.state.generation=out.generation;out.state.compute_bytes=s->second.bytes;out.state.compute_digest=s->second.digest;
+            if(stage(p.stage,VK_SHADER_STAGE_COMPUTE_BIT,"cs_main"))out.state.volume_producer=s->second.volume_producer;
+            impl_->store(impl_->pipelines,impl_->pipelines_usage,h,out);}});
 }
 void NativeState::pipeline_destroyed(VkPipeline h)noexcept{if(impl_)impl_->write([&]{impl_->pipelines.erase(h);impl_->raster_declarations.erase(h);});}
 void NativeState::image_created(VkImage h,const VkImageCreateInfo& i)noexcept{
@@ -1065,7 +1257,7 @@ void NativeState::image_created(VkImage h,const VkImageCreateInfo& i)noexcept{
         if(i.pNext){const auto& list=*static_cast<const VkImageFormatListCreateInfo*>(i.pNext);
             if(list.sType!=VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO || list.pNext || list.viewFormatCount>16 || (list.viewFormatCount && !list.pViewFormats))return;
             if(list.viewFormatCount)image.view_formats.assign(list.pViewFormats,list.pViewFormats+list.viewFormatCount);}
-        impl_->store(impl_->images,h,std::move(image));});
+        impl_->store(impl_->images,impl_->images_usage,h,std::move(image));});
 }
 void NativeState::image_destroyed(VkImage h)noexcept{if(impl_)impl_->write([&]{impl_->views_changing();if(impl_->maybe_cube(h)){impl_->cube_upload.image_destroyed(h);impl_->rebuild_cube_filters();}impl_->scene_images.image_destroyed(h);impl_->images.erase(h);for(auto& m:impl_->sampled_images)m.erase(h);});}
 void NativeState::view_created(VkImageView h,const VkImageViewCreateInfo& i)noexcept{
@@ -1085,14 +1277,16 @@ void NativeState::view_created(VkImageView h,const VkImageViewCreateInfo& i)noex
         const auto aspect=static_cast<VkImageAspectFlags>(i.format==VK_FORMAT_D32_SFLOAT?VK_IMAGE_ASPECT_DEPTH_BIT:VK_IMAGE_ASPECT_COLOR_BIT);
         if(i.subresourceRange.aspectMask!=aspect)return;
         auto copy=i;copy.pNext=nullptr;const Impl::View observed{copy,image->second.generation,usage,impl_->generation()};
-        impl_->store(impl_->attachment_views,h,observed);
+        impl_->store(impl_->attachment_views,impl_->attachment_views_usage,h,observed);
         // Additional array layers are observational shadow attachments only.
         // Keep the strict visible-pass registry's layer-zero contract intact.
         if(i.subresourceRange.baseArrayLayer)return;
-        impl_->store(impl_->views,h,observed);});
+        impl_->store(impl_->views,impl_->views_usage,h,observed);});
 }
 void NativeState::view_destroyed(VkImageView h)noexcept{if(impl_)impl_->write([&]{impl_->views_changing();impl_->scene_images.view_destroyed(h);impl_->views.erase(h);impl_->attachment_views.erase(h);for(auto& m:impl_->sampled_views)m.erase(h);});}
-void NativeState::command_begin(VkCommandBuffer h)noexcept{if(impl_)impl_->write([&]{if(impl_->maybe_cube_command(h)){impl_->cube_upload.command_reset(h);impl_->rebuild_cube_filters();}if(h)impl_->store(impl_->commands,h,Impl::Command{},command_cap);});}
+void NativeState::command_begin(VkCommandBuffer h)noexcept{if(impl_)impl_->write([&]{if(impl_->maybe_cube_command(h)){impl_->cube_upload.command_reset(h);impl_->rebuild_cube_filters();}if(!h)return;
+        // Beginning a new recording discards all facts about the previous one.
+        impl_->store(impl_->commands,impl_->commands_usage,h,Impl::Command{});});}
 void NativeState::cube_copy(VkCommandBuffer c,VkImage h,VkImageLayout layout,std::uint32_t count,const VkBufferImageCopy* copies)noexcept{
     if(impl_&&impl_->maybe_cube(h))impl_->write([&]{impl_->cube_upload.copy(c,h,layout,count,copies);Impl::mark(impl_->cube_command_bits,c);});
 }
@@ -1184,7 +1378,7 @@ NativeDispatchObservation NativeState::observed_dispatch(VkCommandBuffer command
     }):NativeDispatchObservation{};
 }
 void NativeState::command_freed(std::uint32_t count,const VkCommandBuffer* handles)noexcept{
-    if(impl_)impl_->write([&]{if(count>command_cap || (count && !handles)){impl_->available=false;return;}bool changed=false;for(std::uint32_t i=0;i<count;++i){if(impl_->maybe_cube_command(handles[i])){impl_->cube_upload.command_reset(handles[i]);changed=true;}impl_->commands.erase(handles[i]);}if(changed)impl_->rebuild_cube_filters();});
+    if(impl_)impl_->write([&]{if(count && !handles){impl_->available=false;return;}bool changed=false;for(std::uint32_t i=0;i<count;++i){if(impl_->maybe_cube_command(handles[i])){impl_->cube_upload.command_reset(handles[i]);changed=true;}impl_->commands.erase(handles[i]);}if(changed)impl_->rebuild_cube_filters();});
 }
 void NativeState::viewports_set(VkCommandBuffer command,std::uint32_t first,std::uint32_t count,const VkViewport* values)noexcept{
     if(impl_)impl_->write([&]{const auto found=impl_->commands.find(command);if(found==impl_->commands.end())return;
@@ -1243,25 +1437,25 @@ void NativeState::pipeline_bound(VkCommandBuffer command,VkPipelineBindPoint bin
             if(declaration==impl_->raster_declarations.end()||!declaration->second[0]){raster.viewport={};raster.viewport_known=false;}
             if(declaration==impl_->raster_declarations.end()||!declaration->second[1]){raster.scissor={};raster.scissor_known=false;}
         }
-        if(!valid){b={};return;}
-        if(b.complete && (b.layout!=p->second.state.layout || b.layout_generation!=p->second.layout_generation)){b.complete=false;b.sets.clear();}
+        if(!valid){b.clear_sets();b.pipeline=VK_NULL_HANDLE;b.pipeline_generation=0;return;}
+        if(b.complete && (b.layout!=p->second.state.layout || b.layout_generation!=p->second.layout_generation)){b.complete=false;b.count=0;b.dynamic_offsets.clear();}
         b.pipeline=pipeline;b.pipeline_generation=p->second.generation;});
 }
 void NativeState::sets_bound(VkCommandBuffer command,VkPipelineBindPoint bind_point,VkPipelineLayout layout,std::uint32_t first,std::uint32_t count,
     const VkDescriptorSet* handles,std::uint32_t dynamic_count,const std::uint32_t* offsets)noexcept{
     if(impl_)impl_->write([&]{const auto cb=impl_->commands.find(command);if(cb==impl_->commands.end() || !point(bind_point))return;
         cb->second.observed_layout[pi(bind_point)]=layout;cb->second.observed_sets[pi(bind_point)]={first,count,dynamic_count};
-        auto& b=cb->second.points[pi(bind_point)];b.complete=false;b.sets.clear();b.layout=VK_NULL_HANDLE;b.layout_generation=0;
-        b.dynamic_offsets.clear();
-        const auto* l=impl_->pipeline_layout(layout);if(!l || first || count!=l->layouts.size() || count>32 || (count && !handles))return;
+        auto& b=cb->second.points[pi(bind_point)];b.clear_sets();
+
+        const auto* l=impl_->pipeline_layout(layout);if(!l || first || count!=l->count || count>32 || (count && !handles))return;
         if(l->dynamic_count!=dynamic_count||(dynamic_count&&(bind_point!=VK_PIPELINE_BIND_POINT_COMPUTE||!offsets||dynamic_count>cap)))return;
         // A descriptor bind is independent of the pipeline currently bound.
         // bound() checks the pair when used, including a later pipeline bind.
         for(std::uint32_t i=0;i<count;++i){const auto s=impl_->sets.find(handles[i]);
-            if(s==impl_->sets.end() || !impl_->set_valid(s->second) || s->second.layout.handle!=l->layouts[i].handle || s->second.layout.generation!=l->layouts[i].generation){b.sets.clear();return;}
-            b.sets.emplace_back(s->first,s->second.generation);}
+            if(s==impl_->sets.end() || !impl_->set_valid(s->second) || s->second.layout.handle!=l->layouts[i].handle || s->second.layout.generation!=l->layouts[i].generation)return;
+            b.sets[i]={s->first,s->second.generation};}
         if(dynamic_count)b.dynamic_offsets.assign(offsets,offsets+dynamic_count);
-        b.layout=layout;b.layout_generation=l->generation;b.complete=true;});
+        b.count=l->count;b.layout=layout;b.layout_generation=l->generation;b.complete=true;});
 }
 NativeBoundState NativeState::bound(VkCommandBuffer command,VkPipelineBindPoint bind_point)const noexcept{
     if(!impl_)return {};
@@ -1287,7 +1481,7 @@ NativeBufferBinding NativeState::observed_compute_uniform(const NativeBoundState
         if(!ref||ref.declaration_flags||ref.info.offset%alignment)return {};
         const auto& target=impl_->sets.at(ref.set);
         const auto* layout=impl_->layout(target.layout);
-        const auto& decl=layout->bindings.at(binding);
+        const auto& decl=layout->declaration(binding);
         if(target.poisoned||decl.descriptorCount!=1||!(decl.stageFlags&VK_SHADER_STAGE_COMPUTE_BIT))return {};
         if(decl.descriptorType!=VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER&&decl.descriptorType!=VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)return {};
         // Vulkan orders offsets by set, then binding, then array element.
@@ -1298,8 +1492,10 @@ NativeBufferBinding NativeState::observed_compute_uniform(const NativeBoundState
             if(i<index)start+=impl_->layout(set->layout)->dynamic_count;
         }
         if(decl.descriptorType==VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC){
-            for(auto it=layout->bindings.begin();it->first<binding;++it)
-                if(dynamic_buffer_type(it->second.descriptorType))start+=it->second.descriptorCount;
+            for(const auto& entry:layout->bindings){
+                if(entry.decl.binding>=binding)break;
+                if(dynamic_buffer_type(entry.decl.descriptorType))start+=entry.decl.descriptorCount;
+            }
             if(start>=state.dynamic_offsets.size())return {};
             ref.dynamic_offset=state.dynamic_offsets[start];
             if(ref.dynamic_offset%alignment||ref.dynamic_offset>ref.size-ref.info.offset-ref.info.range)return {};
@@ -1322,8 +1518,8 @@ NativeDescriptorSetLayoutObservation NativeState::observed_set_layout(const Nati
         for(std::uint32_t n=0;n<state.sets.size();++n)if(!impl_->current_set(state,n,false))return out;
         const auto* l=impl_->layout(s->layout);if(!l)return out;
         out.layout=s->layout.handle;out.generation=s->layout.generation;out.set=state.sets[index];out.set_generation=s->generation;out.set_version=s->version;
-        out.bindings.reserve(l->bindings.size());for(const auto& pair:l->bindings){const auto& b=pair.second;
-            out.bindings.push_back({pair.first,b.descriptorType,b.descriptorCount,b.stageFlags,l->flags.at(pair.first)});}
+        out.bindings.reserve(l->bindings.size());for(const auto& entry:l->bindings){const auto& b=entry.decl;
+            out.bindings.push_back({b.binding,b.descriptorType,b.descriptorCount,b.stageFlags,entry.flags});}
         return out;
     }):NativeDescriptorSetLayoutObservation{};
 }
@@ -1339,9 +1535,9 @@ std::string NativeState::binding_diagnostic(VkCommandBuffer command,VkPipelineBi
             if(p!=impl_->pipelines.end())s<<" supported="<<p->second.state.supported<<" kind="<<static_cast<unsigned>(p->second.state.kind)<<" pipelineValid="<<impl_->pipeline_valid(p->second)<<" pipelineLayout="<<p->second.state.layout<<" layoutKnown="<<bool(impl_->pipeline_layout(p->second.state.layout))<<" expectedSets="<<p->second.state.set_count;
             s<<" trackedBindingPipeline="<<b.pipeline<<" generationMatch="<<(p!=impl_->pipelines.end()&&p->second.generation==b.pipeline_generation)
                 <<" requestedLayout="<<c->second.observed_layout[index]<<" requestedFirstCountDynamic="<<c->second.observed_sets[index][0]<<","<<c->second.observed_sets[index][1]<<","<<c->second.observed_sets[index][2]
-                <<" bindingLayout="<<b.layout<<" bindingLayoutKnown="<<bool(impl_->pipeline_layout(b.layout))<<" completeSets="<<b.complete<<" retainedSets="<<b.sets.size()<<" valid="<<impl_->bound(b,bind_point).valid;
+                <<" bindingLayout="<<b.layout<<" bindingLayoutKnown="<<bool(impl_->pipeline_layout(b.layout))<<" completeSets="<<b.complete<<" retainedSets="<<unsigned(b.count)<<" valid="<<impl_->bound(b,bind_point).valid;
             const auto* pl=impl_->pipeline_layout(b.layout);
-            for(std::size_t i=0;i<b.sets.size();++i){const auto set=impl_->sets.find(b.sets[i].first);if(set==impl_->sets.end()||set->second.generation!=b.sets[i].second||!impl_->set_valid(set->second)||!pl||i>=pl->layouts.size()||set->second.layout.handle!=pl->layouts[i].handle||set->second.layout.generation!=pl->layouts[i].generation){s<<" firstInvalidSet="<<i<<" exists="<<(set!=impl_->sets.end());break;}}
+            for(std::size_t i=0;i<b.count;++i){const auto set=impl_->sets.find(b.sets[i].first);if(set==impl_->sets.end()||set->second.generation!=b.sets[i].second||!impl_->set_valid(set->second)||!pl||i>=pl->count||set->second.layout.handle!=pl->layouts[i].handle||set->second.layout.generation!=pl->layouts[i].generation){s<<" firstInvalidSet="<<i<<" exists="<<(set!=impl_->sets.end());break;}}
         }
         for(unsigned i=0;i<impl_->native_pipeline_observations.size();++i)if(!impl_->native_pipeline_observations[i].empty())s<<" | "<<impl_->native_pipeline_observations[i];
         return s.str().substr(0,4096);
@@ -1362,7 +1558,7 @@ std::string NativeState::buffer_binding_diagnostic(const NativeBoundState& state
         const auto handle=index<state.sets.size()?state.sets[index]:VK_NULL_HANDLE;const auto set=impl_->sets.find(handle);s<<" set="<<handle<<" setExists="<<(set!=impl_->sets.end());
         if(set==impl_->sets.end())return s.str();
         const auto& value=set->second;const auto* layout=impl_->layout(value.layout);s<<" layoutKnown="<<bool(layout)<<" setPoisoned="<<value.poisoned<<" setGeneration="<<value.generation<<" setVersion="<<value.version;
-        if(layout){const auto decl=layout->bindings.find(binding);s<<" declared="<<(decl!=layout->bindings.end());if(decl!=layout->bindings.end())s<<" type="<<decl->second.descriptorType<<" declaredCount="<<decl->second.descriptorCount;}
+        if(layout){const auto decl=layout->find(binding);s<<" declared="<<bool(decl);if(decl)s<<" type="<<decl->decl.descriptorType<<" declaredCount="<<decl->decl.descriptorCount;}
         const auto content=value.contents.find(binding);s<<" contentsExists="<<(content!=value.contents.end());
         if(content!=value.contents.end()){
             s<<" contentsKnown="<<content->second.known<<" contentsPoisoned="<<content->second.poisoned<<" cells="<<content->second.cells.size();
@@ -1378,13 +1574,13 @@ bool NativeState::live(const NativeBufferBinding& ref)const noexcept{
         if(b==impl_->buffers.end() || b->second.generation!=ref.generation || b->second.size!=ref.size || b->second.usage!=ref.usage)return false;
         if(!ref.set)return !ref.set_generation && !ref.set_version && !ref.declaration_flags && ref.info.offset==0 && ref.info.range==ref.size;
         const auto s=impl_->sets.find(ref.set);if(s==impl_->sets.end() || !impl_->set_valid(s->second) || s->second.generation!=ref.set_generation || s->second.version!=ref.set_version)return false;
-        const auto* declaration=impl_->layout(s->second.layout);const auto flags=declaration->flags.find(ref.binding);
-        if(flags==declaration->flags.end()||flags->second!=ref.declaration_flags)return false;
+        const auto* declaration=impl_->layout(s->second.layout);const auto* entry=declaration->find(ref.binding);
+        if(!entry||entry->flags!=ref.declaration_flags)return false;
         const auto content=s->second.contents.find(ref.binding);if(content==s->second.contents.end() || !content->second.known || content->second.cells.empty())return false;
         for(const auto& element:content->second.cells){const auto it=impl_->buffers.find(element.info.buffer);
             if(it==impl_->buffers.end() || it->second.generation!=element.generation)return false;}
         const auto& c=content->second.cells.front();
-        if(ref.dynamic_offset&&declaration->bindings.at(ref.binding).descriptorType!=VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)return false;
+        if(ref.dynamic_offset&&entry->decl.descriptorType!=VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)return false;
         return c.generation==ref.generation && c.info.buffer==ref.info.buffer && ref.info.offset>=ref.dynamic_offset &&
                c.info.offset==ref.info.offset-ref.dynamic_offset && c.info.range==ref.info.range;});
 }

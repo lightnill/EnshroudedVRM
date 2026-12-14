@@ -1,5 +1,6 @@
 #include "local_voice_observation.hpp"
 #include "local_voice_copy.hpp"
+#include "native_owner_profile.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -32,8 +33,7 @@ bool local_voice_identity_supported(const VoiceSourceIdentity& identity)noexcept
     static constexpr std::array<std::uint8_t,16> prologue{{
         0x48,0x83,0xec,0x38,0x44,0x8b,0x49,0x08,0x4c,0x8b,0xd2,0x49,0x8b,0x40,0x08,0x33}};
     static constexpr std::array<std::uint8_t,5> call{{0xe8,0x7f,0x9e,0xc6,0xff}};
-    return identity.steam_build_id==27234833u&&identity.timestamp==1796740897u&&
-        identity.image_bytes==44548096u&&identity.encoder_prologue==prologue&&identity.encoder_call==call;
+    return native_owner_profile::matches_image(identity.timestamp,identity.image_bytes)&&identity.encoder_prologue==prologue&&identity.encoder_call==call;
 }
 VoiceFrameSummary summarize_voice_frame(std::uint32_t channels,const float* samples,std::size_t count)noexcept {
     if(channels!=1||count!=480||!samples)return {};

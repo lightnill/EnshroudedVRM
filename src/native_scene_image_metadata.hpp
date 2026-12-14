@@ -3,6 +3,7 @@
 #define VK_NO_PROTOTYPES
 #endif
 #include <vulkan/vulkan.h>
+#include "native_table_usage.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -48,12 +49,14 @@ struct NativeSceneImageFacts {
 class NativeSceneImageMetadata {
 public:
     static constexpr std::size_t image_capacity=65536,view_capacity=131072;
-    explicit NativeSceneImageMetadata(std::size_t images=image_capacity,std::size_t views=view_capacity)noexcept
-        : image_limit_(images),view_limit_(views),available_(images&&views&&images<=image_capacity&&views<=view_capacity&&registry_serial_!=0){}
+    explicit NativeSceneImageMetadata(std::size_t images=image_capacity,std::size_t views=view_capacity,
+                                      NativeTableLog log=nullptr)noexcept
+        : image_usage_{"scene-images.images",images},view_usage_{"scene-images.views",views},log_(log),available_(images&&views&&images<=image_capacity&&views<=view_capacity&&registry_serial_!=0){}
     NativeSceneImageMetadata(const NativeSceneImageMetadata&)=delete;
     NativeSceneImageMetadata& operator=(const NativeSceneImageMetadata&)=delete;
     NativeSceneImageMetadata(NativeSceneImageMetadata&&)=delete;
     NativeSceneImageMetadata& operator=(NativeSceneImageMetadata&&)=delete;
+    void log_table_peaks()const noexcept{image_usage_.log_peak(log_);view_usage_.log_peak(log_);}
     bool available()const noexcept{return available_;}
     void image_created(VkImage handle,const VkImageCreateInfo& info)noexcept{
         try{
@@ -89,9 +92,10 @@ public:
                 facts.format_count=list.viewFormatCount;
                 if(facts.format_count&&std::find(facts.formats.begin(),facts.formats.begin()+facts.format_count,info.format)==facts.formats.begin()+facts.format_count)return;
             }
-            if(images_.size()>=image_limit_){disable();return;}
+            if(!image_usage_.has_room(images_.size(),log_))return;
             facts.identity.image_generation=generation();if(!available_)return;
             images_.emplace(handle,facts);
+            image_usage_.observed(images_.size());
         }catch(...){disable();}
     }
     void image_destroyed(VkImage handle)noexcept{images_.erase(handle);}
@@ -122,12 +126,13 @@ public:
             if(info.pNext){const auto& usage=*static_cast<const VkImageViewUsageCreateInfo*>(info.pNext);
                 if(usage.sType!=VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO||usage.pNext||!usage.usage||(usage.usage&~facts.image_usage))return;
                 facts.view_usage=usage.usage;}
-            if(views_.size()>=view_limit_){disable();return;}
+            if(!view_usage_.has_room(views_.size(),log_))return;
             facts.identity.view=handle;facts.identity.view_generation=generation();if(!available_)return;
             facts.view_type=info.viewType;facts.format=info.format;facts.components=info.components;facts.range=range;
             facts.extent={(std::max)(1u,facts.image_extent.width>>range.baseMipLevel),(std::max)(1u,facts.image_extent.height>>range.baseMipLevel),
                           (std::max)(1u,facts.image_extent.depth>>range.baseMipLevel)};
             views_.emplace(handle,facts);
+            view_usage_.observed(views_.size());
         }catch(...){disable();}
     }
     void view_destroyed(VkImageView handle)noexcept{views_.erase(handle);}
@@ -159,7 +164,8 @@ private:
         if(next_generation_==(std::numeric_limits<std::uint64_t>::max)()){disable();return 0;}
         return next_generation_++;
     }
-    std::size_t image_limit_,view_limit_;
+    NativeTableUsage image_usage_,view_usage_;
+    NativeTableLog log_;
     const std::uint64_t registry_serial_=new_registry_serial();
     bool available_=false;
     std::uint64_t next_generation_=1;

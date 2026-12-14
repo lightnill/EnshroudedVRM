@@ -1,6 +1,6 @@
 // Factual contracts from pinned VRM schemas / MIT UniVRM MToon properties.
 // See docs/research/2026-11-05-mtoon-reference-provenance.md.
-std::shared_ptr<const MToonMaterial> parse_mtoon(const Json& doc,std::size_t index,MaterialRepairCollector* repairs=nullptr){
+std::shared_ptr<const MToonMaterial> parse_mtoon(const Json& doc,std::size_t index,MaterialRepairCollector* repairs=nullptr,Avatar* avatar=nullptr){
     const auto& material=doc.at("materials").at(index);
     const Json* extension=nullptr;const Json* legacy=nullptr;
     if(material.contains("extensions")&&material.at("extensions").contains("VRMC_materials_mtoon"))
@@ -41,8 +41,8 @@ std::shared_ptr<const MToonMaterial> parse_mtoon(const Json& doc,std::size_t ind
         const auto& value=object.at(name);
         if(old){require(value.is_number_integer()&&!value.is_boolean(),"Invalid MToon texture index type");
             if(value==Json(-1)){out->textures[i]=SurfaceTexture{};return;}
-            out->textures[i]=surface_texture(Json{{"index",value}},doc);
-        }else out->textures[i]=surface_texture(value,doc);
+            out->textures[i]=surface_texture(Json{{"index",value}},doc,avatar);
+        }else out->textures[i]=surface_texture(value,doc,avatar);
     };
     if(material.contains("pbrMetallicRoughness")){
         const auto& pbr=material.at("pbrMetallicRoughness");require(pbr.is_object(),"Invalid MToon base material");

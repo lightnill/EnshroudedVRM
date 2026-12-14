@@ -7,7 +7,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include <windows.h>
+#include "runtime_file_path.hpp"
 #include <bcrypt.h>
 #include <algorithm>
 #include <atomic>
@@ -25,23 +25,6 @@ bool valid_entry(const PlayerAssignment& entry)noexcept {
 struct Algorithm {BCRYPT_ALG_HANDLE handle=nullptr;~Algorithm(){if(handle)BCryptCloseAlgorithmProvider(handle,0);}};
 struct Hash {BCRYPT_HASH_HANDLE handle=nullptr;~Hash(){if(handle)BCryptDestroyHash(handle);}};
 struct File {HANDLE handle=INVALID_HANDLE_VALUE;~File(){if(handle!=INVALID_HANDLE_VALUE)CloseHandle(handle);}};
-bool local_file(const std::filesystem::path& path,std::filesystem::path& resolved,bool& missing){
-    missing=false;std::array<wchar_t,32768> full{};const auto count=GetFullPathNameW(path.c_str(),DWORD(full.size()),full.data(),nullptr);
-    if(count<4||count>=full.size()||full[0]=='\\'||full[1]!=':')return false;
-    const wchar_t drive[]={full[0],L':',L'\\',0};const auto type=GetDriveTypeW(drive);
-    if(type==DRIVE_REMOTE||type==DRIVE_UNKNOWN||type==DRIVE_NO_ROOT_DIR)return false;
-    const std::wstring value(full.data(),count);
-    for(std::size_t n=3;n<=value.size();++n){
-        if(n!=value.size()&&value[n]!=L'\\'&&value[n]!=L'/')continue;
-        const auto attributes=GetFileAttributesW(value.substr(0,n).c_str());
-        if(attributes==INVALID_FILE_ATTRIBUTES){const auto error=GetLastError();
-            if(n==value.size()&&(error==ERROR_FILE_NOT_FOUND||error==ERROR_PATH_NOT_FOUND)){missing=true;break;}return false;}
-        if(attributes&FILE_ATTRIBUTE_REPARSE_POINT)return false;
-        if(n!=value.size()&&!(attributes&FILE_ATTRIBUTE_DIRECTORY))return false;
-        if(n==value.size()&&(attributes&FILE_ATTRIBUTE_DIRECTORY))return false;
-    }
-    resolved=value;return true;
-}
 bool shallow(const std::vector<char>& bytes){
     unsigned depth=0;bool string=false,escape=false;
     for(char byte:bytes){
@@ -96,7 +79,9 @@ bool set_player_assignment(PlayerAssignments& value,const PlayerAssignment& entr
 PlayerAssignmentsLoad read_player_assignments(const std::filesystem::path& path)noexcept {
     PlayerAssignmentsLoad result;
     try{
-        std::filesystem::path resolved;bool missing=false;if(!local_file(path,resolved,missing))return result;
+        detail::RuntimeDirectory parent(detail::runtime_settings_parent(path));
+        const auto resolved=parent.path()/path.filename();
+        bool missing=false;if(!detail::runtime_file_status(resolved,missing))return result;
         if(missing){result.status=PlayerAssignmentsStatus::Missing;return result;}
         File file;file.handle=CreateFileW(resolved.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
         FILE_ATTRIBUTE_TAG_INFO attributes{};LARGE_INTEGER length{};
@@ -128,9 +113,11 @@ static bool commit_player_assignments(const std::filesystem::path& path,const Pl
     std::filesystem::path temporary;bool own=false;
     try{
         if(!valid_player_assignments(value))return false;
-        const auto previous=read_player_assignments(path);
+        detail::RuntimeDirectory parent(detail::runtime_settings_parent(path));
+        const auto resolved=parent.path()/path.filename();
+        bool missing=false;if(!detail::runtime_file_status(resolved,missing))return false;
+        const auto previous=read_player_assignments(resolved);
         if(previous.status!=PlayerAssignmentsStatus::Missing&&(!replace||previous.status!=PlayerAssignmentsStatus::Loaded||previous.preferences.secret!=value.secret))return false;
-        std::filesystem::path resolved;bool missing=false;if(!local_file(path,resolved,missing))return false;
         auto entries=nlohmann::json::array();for(const auto& entry:value.entries)entries.push_back({{"token",entry.token},{"model",entry.path},{"enabled",entry.replacement_enabled}});
         const nlohmann::json json={{"schemaVersion",1},{"secret",hexadecimal(value.secret)},{"entries",std::move(entries)}};
         const auto bytes=json.dump(2)+'\n';if(bytes.size()>maximum_file)return false;
@@ -143,7 +130,7 @@ static bool commit_player_assignments(const std::filesystem::path& path,const Pl
         if(!own)return false;
         DWORD count=0;const bool complete=WriteFile(file.handle,bytes.data(),DWORD(bytes.size()),&count,nullptr)&&count==bytes.size()&&FlushFileBuffers(file.handle);
         CloseHandle(file.handle);file.handle=INVALID_HANDLE_VALUE;
-        if(!complete||!local_file(path,resolved,missing)||!MoveFileExW(temporary.c_str(),resolved.c_str(),(replace?MOVEFILE_REPLACE_EXISTING:0)|MOVEFILE_WRITE_THROUGH)){DeleteFileW(temporary.c_str());return false;}
+        if(!complete||!detail::runtime_file_status(resolved,missing)||!MoveFileExW(temporary.c_str(),resolved.c_str(),(replace?MOVEFILE_REPLACE_EXISTING:0)|MOVEFILE_WRITE_THROUGH)){DeleteFileW(temporary.c_str());return false;}
         return true;
     }catch(...){if(own)DeleteFileW(temporary.c_str());return false;}
 }

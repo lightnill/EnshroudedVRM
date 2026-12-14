@@ -6,8 +6,11 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include "runtime_file_path.hpp"
+#include <memory>
 #include <filesystem>
 #include <string>
+#include <stdexcept>
 
 namespace evrm::detail {
 bool same_standalone_path(const std::filesystem::path&,const std::filesystem::path&);
@@ -26,9 +29,12 @@ public:
     ~StandaloneFile();
     StandaloneFile(const StandaloneFile&)=delete;
     StandaloneFile& operator=(const StandaloneFile&)=delete;
+    const std::filesystem::path& path()const noexcept{return path_;}
     std::string read(std::size_t limit)const;
     std::string tail(std::size_t limit)const;
 private:
+    std::filesystem::path path_;
+    std::unique_ptr<RuntimeDirectory> directory_;
     HANDLE handle_=INVALID_HANDLE_VALUE;
 };
 }

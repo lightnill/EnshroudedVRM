@@ -1,29 +1,5 @@
 [
   {
-    "output": "avatar.vert.spv",
-    "source": "shaders/avatar.hlsl",
-    "options": [
-      "-spirv",
-      "-fspv-target-env=vulkan1.1",
-      "-T",
-      "vs_6_0",
-      "-E",
-      "vs_main"
-    ]
-  },
-  {
-    "output": "avatar.frag.spv",
-    "source": "shaders/avatar.hlsl",
-    "options": [
-      "-spirv",
-      "-fspv-target-env=vulkan1.1",
-      "-T",
-      "ps_6_0",
-      "-E",
-      "ps_main"
-    ]
-  },
-  {
     "output": "avatar_native.pull.vert.spv",
     "source": "shaders/avatar_native.hlsl",
     "options": [

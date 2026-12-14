@@ -20,6 +20,9 @@ struct PlayerAnchorDispatch {
     uint32_t x=0,y=0,z=0;
 };
 struct GpuSnapshot {
+#ifdef EVRM_DEV_HELPER
+    DevCaptureLifetime dev_origin;
+#endif
     NativePreviewStamp preview_subject;
     std::map<std::string, GpuBufferSnapshot> buffers;
     std::vector<CulledInstanceSpan> culled_spans;

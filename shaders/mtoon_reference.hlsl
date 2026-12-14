@@ -36,6 +36,11 @@ struct EvrmMToonReferenceResult {float4 color;float3 native_source_color;float s
 #else
 struct EvrmMToonReferenceResult {float4 color;float3 native_source_color;float shade;bool depth_write,discard_fragment;};
 #endif
+#ifdef EVRM_NUMERIC_CAPTURE
+struct EvrmNumericTrace {float3 direct,indirect,before,ceiling,after,ambient,source;float rate,direct_rate,ndl;};
+static EvrmNumericTrace evrm_numeric_trace;
+static float3 evrm_numeric_raw_indirect,evrm_numeric_raw_equalized;
+#endif
 float3 evrm_mtoon_light_color(float3 color,float attenuation){
     return lerp(color,max(.0009765625f,max(color.x,max(color.y,color.z))),attenuation);
 }
@@ -278,6 +283,15 @@ EvrmMToonReferenceResult evrm_mtoon_reference_radiance(EvrmMToonLighting light,E
     // above. A fully shadowed sun contributes nothing here.
     const float3 nativeLight=lightColor*shadow*lightScale+indirect*indirectScale;
 #endif
+#ifdef EVRM_NUMERIC_CAPTURE
+    if(!light.additional){
+        evrm_numeric_trace.direct=lerp(shade,lit.rgb,directRate)*lightColor*shadow*lightScale;
+        evrm_numeric_trace.indirect=indirect*ambientAlbedo*indirectScale;evrm_numeric_trace.before=color;
+        evrm_numeric_trace.ceiling=legacy?lit.rgb/legacyCeilingExposure:float3(0,0,0);
+        evrm_numeric_trace.rate=rate;evrm_numeric_trace.direct_rate=directRate;evrm_numeric_trace.ndl=ndl;
+        evrm_numeric_trace.ambient=ambientAlbedo;evrm_numeric_trace.source=sourceIndirect;
+    }
+#endif
     // The pure reference uses unit exposure. Native callers supply their
     // validated positive exposure so the authored base bound is expressed in
     // the same pre-exposed colour units as the native material path. Extras
@@ -310,6 +324,9 @@ EvrmMToonReferenceResult evrm_mtoon_reference_radiance(EvrmMToonLighting light,E
 #if EVRM_GAME_LOOK
     if(nativeFilteredShadow&&!light.additional&&!light.outline)
         color=evrm_game_visible_light_colour(color,gameMixture,legacy?lit.rgb/legacyCeilingExposure:0,legacy);
+#endif
+#ifdef EVRM_NUMERIC_CAPTURE
+    if(!light.additional)evrm_numeric_trace.after=color;
 #endif
 #if EVRM_NATIVE_MTOON_DIFFUSE_BUDGET
     const float3 nativeBase=color;

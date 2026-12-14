@@ -10,21 +10,6 @@ MouthWeights mouth_expression_weights(const MouthData& data,MouthWeights weights
         if(data.binary&(1u<<n))weights[n]=weights[n]>.5f?1.f:0.f;}
     return weights;
 }
-bool apply_mouth_delta(Vertex& vertex,const MouthDeltaRecord& delta,const MouthWeights& weights)noexcept {
-    Vertex result=vertex;bool changed_normal=false;
-    for(unsigned axis=0;axis<3;++axis)if(!std::isfinite(vertex.position[axis])||!std::isfinite(vertex.normal[axis]))return false;
-    for(unsigned n=0;n<5;++n){const auto weight=weights[n];if(!std::isfinite(weight)||weight<0||weight>1)return false;
-        for(unsigned axis=0;axis<3;++axis){if(!std::isfinite(delta.position[n][axis])||!std::isfinite(delta.normal[n][axis]))return false;
-            result.position[axis]+=delta.position[n][axis]*weight;result.normal[axis]+=delta.normal[n][axis]*weight;
-            changed_normal|=weight!=0&&delta.normal[n][axis]!=0;}}
-    for(unsigned axis=0;axis<3;++axis)if(!std::isfinite(result.position[axis])||!std::isfinite(result.normal[axis]))return false;
-    if(changed_normal){auto length=std::hypot(double(result.normal[0]),double(result.normal[1]),double(result.normal[2]));
-        if(length==0){result.normal=vertex.normal;length=std::hypot(double(result.normal[0]),double(result.normal[1]),double(result.normal[2]));}
-        if(!std::isfinite(length)||length<=0)return false;
-        for(auto& value:result.normal)value=float(value/length);
-    }
-    vertex=result;return true;
-}
 MouthPositionInterval mouth_position_interval(const Vertex& vertex,const MouthDeltaRecord* delta)noexcept {
     MouthPositionInterval result;
     constexpr double unit=0x1p-24,gamma=10*unit/(1-10*unit),tiny=std::numeric_limits<float>::min();

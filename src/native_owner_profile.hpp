@@ -32,6 +32,16 @@ SOFTWARE.
 namespace evrm { namespace native_owner_profile {
 inline constexpr std::uint64_t image_size = 44548096;
 inline constexpr std::uint32_t image_timestamp = 1796740897;
+inline constexpr bool matches_image(std::uint32_t timestamp,std::uint64_t bytes)noexcept {
+    return timestamp==image_timestamp&&bytes==image_size;
+}
+inline constexpr std::uint32_t preview_code_group_count = 72636;
+inline constexpr std::uint32_t preview_function_table_rva = 0x2897000;
+namespace toolSlotPublisher {
+inline constexpr std::uint32_t dispatcherRva = 0x3202b0;
+inline constexpr std::uint32_t originalFunctionRva = 0x324b10;
+inline constexpr std::uint32_t publishCallSiteRva = 0x324ceb;
+}
 inline constexpr std::uint32_t steam_build_id = 27234833;
 inline constexpr unsigned char image_sha256[32] = {0x59,0x8f,0x09,0x73,0xa2,0xbc,0x57,0x52,0xf0,0xe9,0xce,0x1f,0x70,0xa5,0xfc,0xcb,0xe1,0x38,0x7f,0x9b,0x9a,0x0a,0x19,0x10,0x0b,0x8a,0xa8,0x0d,0xab,0xdf,0x21,0xd6};
 namespace ownerLayout {
@@ -50,10 +60,6 @@ inline constexpr std::uint64_t sceneEntriesPointerOffset = 1248;
 inline constexpr std::uint64_t sceneEntriesCountOffset = 1256;
 inline constexpr std::uint64_t sceneEntriesCapacityOffset = 1264;
 inline constexpr std::uint64_t sceneEntryStride = 144;
-inline constexpr std::uint64_t sceneEntryContextOffset = 0;
-inline constexpr std::uint64_t sceneEntryUuidOffset = 8;
-inline constexpr std::uint64_t sceneEntryStateOffset = 24;
-inline constexpr std::uint64_t sceneEntryReadyState = 5;
 inline constexpr std::uint64_t maximumSceneEntries = 1024;
 inline constexpr std::uint64_t mainExecutionOwnerOffset = 464;
 inline constexpr std::uint64_t executionRegistryOwnerOffset = 2344;
@@ -65,12 +71,6 @@ inline constexpr std::uint64_t entityManagerOccupancy = 336;
 inline constexpr std::uint64_t entityManagerKeys = 368;
 inline constexpr std::uint64_t entityId = 16;
 inline constexpr std::uint64_t entityGeneration = 20;
-inline constexpr std::uint64_t entityLayout = 24;
-inline constexpr std::uint64_t entityStorage = 32;
-inline constexpr std::uint64_t entityDefinitionPointer = 40;
-inline constexpr std::uint64_t entityDefinitionUuidOffset = 0;
-inline constexpr std::uint64_t entityRow = 48;
-inline constexpr std::uint64_t componentBits = 0;
 inline constexpr std::uint64_t componentOffsets = 132;
 inline constexpr std::uint64_t componentStrides = 2692;
 inline constexpr std::uint64_t maximumEntities = 1048576;

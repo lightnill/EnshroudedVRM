@@ -8,11 +8,15 @@
 #include "native_decode_worker.hpp"
 #include "fallback_diagnostics.hpp"
 #include "native_preview_trace.hpp"
+#ifdef EVRM_DEV_HELPER
+namespace evrm {void dev_helper_source_retired(std::uint64_t)noexcept;std::uint64_t dev_helper_view_generation()noexcept;}
+#endif
 
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -44,7 +48,7 @@ bool is_storage(VkDescriptorType type) {
 struct Layout {
     SetKind kind{SetKind::unknown};
     std::vector<std::pair<uint32_t, uint32_t>> dynamic_bindings;
-    std::map<uint32_t,uint32_t> binding_counts;
+    std::vector<std::pair<uint32_t,uint32_t>> binding_counts;
     bool anchor_uniform=false,anchor_dynamic=false;
     bool inline_safe=false;
     std::set<uint32_t> inline_unsafe_bindings;
@@ -53,8 +57,15 @@ const Layout& unknown_layout() {
     static const Layout value;
     return value;
 }
+using BindingKey = std::pair<uint32_t, uint32_t>;
+struct BufferBinding {
+    BindingKey key;
+    VkDescriptorBufferInfo info{};
+    std::optional<uint64_t> generation;
+};
 struct DescriptorSet {
     VkDescriptorPool pool{};
+    std::size_t pool_index{};
     uint64_t version=0,generation=0,optional_epoch=0;
     std::shared_ptr<const Layout> layout;
     const Layout& description() const {
@@ -64,21 +75,51 @@ struct DescriptorSet {
     // A direct known b24 write may recover direct capture, but cannot repair
     // other bindings after an unsupported span. Copy trust stays separate.
     bool optional_copy_known=true;
-    std::map<std::pair<uint32_t, uint32_t>, VkDescriptorBufferInfo> buffers;
-    std::map<std::pair<uint32_t, uint32_t>, uint64_t> buffer_generations;
+    std::vector<BufferBinding> buffers;
+
+    // Keep array writes in binding/element order. No storage until the first write.
+    auto lower(BindingKey key) {
+        return std::lower_bound(buffers.begin(), buffers.end(), key,
+            [](const BufferBinding& item, BindingKey k) { return item.key < k; });
+    }
+    const BufferBinding* find(BindingKey key) {
+        auto it = lower(key);
+        return it != buffers.end() && it->key == key ? &*it : nullptr;
+    }
+    BufferBinding& upsert(BindingKey key) {
+        auto it = lower(key);
+        if (it != buffers.end() && it->key == key) return *it;
+        return *buffers.insert(it, BufferBinding{key, {}, {}});
+    }
+    void erase(BindingKey key) {
+        auto it = lower(key);
+        if (it != buffers.end() && it->key == key) buffers.erase(it);
+    }
 };
 bool within_binding(const Layout& layout,uint32_t binding,uint32_t element,uint32_t count) {
-    const auto found=layout.binding_counts.find(binding);
-    return found!=layout.binding_counts.end()&&element<=found->second&&count<=found->second-element;
+    const auto& counts = layout.binding_counts;
+    const auto found = std::lower_bound(counts.begin(), counts.end(), binding,
+        [](const auto& entry, uint32_t key) { return entry.first < key; });
+    return found != counts.end() && found->first == binding &&
+           element <= found->second && count <= found->second - element;
 }
 struct Buffer { VkDeviceSize size{}; VkBufferUsageFlags usage{};uint64_t generation=0;VkDeviceMemory memory{};bool ordinary=false; };
 struct Target { std::string role; VkDescriptorBufferInfo binding{}; };
 struct BoundTarget {VkDescriptorSet set{};uint32_t binding=0,dynamic=0;};
+enum class Role : uint8_t { skin, previous_skin, camera, mesh_draw, instances, culled_instances, count };
+constexpr std::size_t role_index(Role role) { return static_cast<std::size_t>(role); }
+constexpr std::array<const char*, role_index(Role::count)> role_names{
+    "skin", "previous-skin", "camera", "mesh-draw", "instances", "culled-instances"
+};
+template<class T> using RoleSlots = std::array<std::optional<T>, role_names.size()>;
 struct RecordedDraw {
     VkBuffer buffer{},count_buffer{};VkDeviceSize offset=0,count_offset=0;
     uint32_t count=0,stride=0;
-    std::map<std::string,BoundTarget> bindings;
+    RoleSlots<BoundTarget> bindings{};
     NativePreviewStamp preview_subject;
+#ifdef EVRM_DEV_HELPER
+    DevCaptureLifetime dev_origin;
+#endif
 };
 struct ComputeEvent {
     enum class Kind {dispatch,unsupported,execute};Kind kind=Kind::dispatch;
@@ -92,7 +133,10 @@ struct ComputeCommandState {
     BoundTarget binding;uint64_t set_generation=0;
     std::vector<ComputeEvent> events;
 };
-struct DrawCommandState {bool model=false;VkPipelineLayout bound_layout{},expected_layout{};std::map<std::string,BoundTarget> bindings;std::vector<RecordedDraw> draws;uint64_t generation=0;ComputeCommandState compute;std::size_t inline_boundary=0;bool inline_required=false;
+struct DrawCommandState {bool model=false;VkPipelineLayout bound_layout{},expected_layout{};RoleSlots<BoundTarget> bindings{};std::vector<RecordedDraw> draws;uint64_t generation=0;ComputeCommandState compute;std::size_t inline_boundary=0;bool inline_required=false;
+#ifdef EVRM_DEV_HELPER
+    DevCaptureLifetime dev_origin;
+#endif
 };
 struct SubmittedDraw {RecordedDraw draw;std::map<std::string,Target> bindings;std::map<VkBuffer,uint64_t> generations;std::map<VkDescriptorSet,uint64_t> versions;VkQueue queue{};};
 struct SubmittedAnchor {bool valid=false;Target target;VkDescriptorSet set{};uint64_t version=0,set_generation=0,buffer_generation=0,optional_epoch=0;PlayerAnchorDispatch groups;VkQueue queue{};};
@@ -199,11 +243,24 @@ struct GpuProbe::Impl {
     uint64_t buffer_generation=0;
     std::unordered_map<VkDescriptorSetLayout, std::shared_ptr<const Layout>> layouts;
     std::unordered_map<VkDescriptorSet, DescriptorSet> sets;
+    std::unordered_map<VkDescriptorPool, std::vector<VkDescriptorSet>> pool_sets;
+
+    // Under mutex, each set owns one slot. Swap removal keeps single frees O(1).
+    void unlink_set(const DescriptorSet& set) {
+        const auto pool = pool_sets.find(set.pool);
+        auto& members = pool->second;
+        if (set.pool_index != members.size() - 1) {
+            members[set.pool_index] = members.back();
+            sets.at(members.back()).pool_index = set.pool_index;
+        }
+        members.pop_back();
+        if (members.empty()) pool_sets.erase(pool);
+    }
     uint64_t descriptor_version=0;
     uint64_t descriptor_generation=0,command_generation=0;
     std::unordered_map<VkDescriptorUpdateTemplate, std::vector<VkDescriptorUpdateTemplateEntry>> templates;
     std::unordered_map<VkQueue, uint32_t> queues;
-    std::map<std::string, Target> targets;
+    RoleSlots<VkDescriptorBufferInfo> targets{};
     std::unordered_map<VkCommandBuffer,DrawCommandState> commands;
     std::map<VkCommandBuffer,VkCommandPool> command_pools;
     std::vector<SubmittedDraw> submitted_draws;
@@ -212,7 +269,7 @@ struct GpuProbe::Impl {
     uint64_t readback_count=0;
     std::array<double,5> readback_timings{};
     std::set<std::string> logged_layouts;
-    std::set<std::string> logged_roles;
+    uint8_t logged_roles = 0;
     struct AsyncSlot {
         VkBuffer buffer{};VkDeviceMemory memory{};VkCommandPool pool{};VkCommandBuffer command{};VkFence fence{};
         void* mapped=nullptr;VkDeviceSize capacity=0;VkQueue queue{};uint32_t family=UINT32_MAX;
@@ -263,9 +320,17 @@ struct GpuProbe::Impl {
     bool complete_slot(AsyncSlot&,bool wait);
     void release_slot(AsyncSlot&);
     void drain_slot(AsyncSlot&);
+    void write_buffer(DescriptorSet& set, BindingKey key, VkDescriptorBufferInfo info) {
+        auto& entry = set.upsert(key);
+        entry.info = info;
+        if (anchor_enabled) {
+            const auto buffer = buffers.find(info.buffer);
+            entry.generation = buffer == buffers.end() ? 0 : buffer->second.generation;
+        }
+    }
     void invalidate_optional_provenance(DescriptorSet& set) {
         set.optional_copy_known=false;
-        if(set.description().anchor_uniform){set.buffers.erase({24,0});set.buffer_generations.erase({24,0});}
+        if(set.description().anchor_uniform) set.erase({24,0});
         ++set.optional_epoch;
     }
     void anchor_capture_error(const std::string& message) noexcept {
@@ -313,12 +378,12 @@ struct GpuProbe::Impl {
             if(event.kind==ComputeEvent::Kind::dispatch&&event.valid) {
                 const auto set=sets.find(event.binding.set);
                 if(set!=sets.end()&&set->second.generation==event.set_generation&&set->second.description().anchor_uniform) {
-                    const auto key=std::make_pair(24u,0u);const auto value=set->second.buffers.find(key);const auto lease=set->second.buffer_generations.find(key);
-                    if(value!=set->second.buffers.end()&&lease!=set->second.buffer_generations.end()) {
-                        auto view=value->second;const auto buffer=buffers.find(view.buffer);
+                    const auto* value = set->second.find({24,0});
+                    if(value && value->generation) {
+                        auto view=value->info;const auto buffer=buffers.find(view.buffer);
                         if((!uniform_alignment||view.offset%uniform_alignment==0)&&view.offset<=UINT64_MAX-event.binding.dynamic) {
                             view.offset+=event.binding.dynamic;
-                            if(buffer!=buffers.end()&&lease->second==buffer->second.generation&&
+                            if(buffer!=buffers.end()&&*value->generation==buffer->second.generation&&
                                (buffer->second.usage&VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)&&(buffer->second.usage&VK_BUFFER_USAGE_TRANSFER_SRC_BIT)&&
                                view.offset<=buffer->second.size&&buffer->second.size-view.offset>=2048&&view.range>=2048&&
                                (view.range==VK_WHOLE_SIZE||view.range<=buffer->second.size-view.offset)) {
@@ -346,8 +411,18 @@ void GpuProbe::Impl::resolve_command(VkQueue queue,VkCommandBuffer handle,std::v
     // A missed boundary cannot be recovered from scratch after a later view.
     if(command->second.inline_required&&!at_boundary)return;
         for(std::size_t i=first;i<command->second.draws.size();++i){const auto& draw=command->second.draws[i];SubmittedDraw resolved;resolved.draw=draw;resolved.queue=queue;
-            for(const auto& ref:draw.bindings){const auto set=sets.find(ref.second.set);if(set==sets.end())continue;const auto binding=set->second.buffers.find({ref.second.binding,0});if(binding==set->second.buffers.end())continue;
-                auto value=binding->second;if(value.offset>UINT64_MAX-ref.second.dynamic)continue;value.offset+=ref.second.dynamic;resolved.bindings[ref.first]={ref.first,value};resolved.versions[ref.second.set]=set->second.version;}
+            for (std::size_t r = 0; r < draw.bindings.size(); ++r) {
+                const auto& ref = draw.bindings[r];
+                if (!ref) continue;
+                const auto set = sets.find(ref->set);
+                if (set == sets.end()) continue;
+                const auto* binding = set->second.find({ref->binding, 0});
+                if (!binding || binding->info.offset > UINT64_MAX - ref->dynamic) continue;
+                auto value = binding->info;
+                value.offset += ref->dynamic;
+                resolved.bindings[role_names[r]] = {role_names[r], value};
+                resolved.versions[ref->set] = set->second.version;
+            }
             for(const auto& target:resolved.bindings){const auto buffer=buffers.find(target.second.binding.buffer);resolved.generations[target.second.binding.buffer]=buffer==buffers.end()?0:buffer->second.generation;}
             for(auto handle:{draw.buffer,draw.count_buffer})if(handle){const auto buffer=buffers.find(handle);resolved.generations[handle]=buffer==buffers.end()?0:buffer->second.generation;}
             destination.push_back(std::move(resolved));
@@ -397,7 +472,13 @@ CapturePlan GpuProbe::Impl::make_single_plan(VkQueue queue,const std::map<std::s
             // Skin-only standalone diagnostics can use legacy binding capture.
             // Model buffers require actual draws on this same render queue.
             if(!latest&&limits.count("culled-instances"))return plan;
-            const auto& targets=latest?latest->bindings:this->targets;
+            std::optional<std::map<std::string, Target>> legacy;
+            if (!latest) {
+                legacy.emplace();
+                for (std::size_t r = 0; r < this->targets.size(); ++r)
+                    if (this->targets[r]) legacy->emplace(role_names[r], Target{role_names[r], *this->targets[r]});
+            }
+            const auto& targets = latest ? latest->bindings : *legacy;
             auto validate_generations=[&](const SubmittedDraw& draw){
                 for(const auto& generation:draw.generations){const auto buffer=buffers.find(generation.first);if(!generation.second||buffer==buffers.end()||buffer->second.generation!=generation.second)throw std::runtime_error("Submitted draw references retired/reused buffer");}
                 for(const auto& version:draw.versions){const auto set=sets.find(version.first);if(set==sets.end()||set->second.version!=version.second)throw std::runtime_error("Descriptor contents changed after draw submission");descriptor_leases[version.first]=version.second;}
@@ -406,11 +487,18 @@ CapturePlan GpuProbe::Impl::make_single_plan(VkQueue queue,const std::map<std::s
             const auto instance=targets.find("instances");
             if(instance!=targets.end()){
                 const auto& binding=instance->second.binding;bool first=true,mixed=false;
+#ifdef EVRM_DEV_HELPER
+                bool first_origin=true;
+#endif
                 const auto allocation=buffers.find(binding.buffer);
                 for(const auto& submitted:draws){const auto found=submitted.bindings.find("instances");
                     if(submitted.queue!=queue||found==submitted.bindings.end())continue;
                     const auto& other=found->second.binding;
                     if(other.buffer!=binding.buffer||other.offset!=binding.offset||other.range!=binding.range)continue;
+#ifdef EVRM_DEV_HELPER
+                    if(first_origin){snapshot.dev_origin=submitted.draw.dev_origin;first_origin=false;}
+                    else snapshot.dev_origin.merge(submitted.draw.dev_origin);
+#endif
                     auto stamp=submitted.draw.preview_subject;
                     // Probe generations protect readback leases; source.generation
                     // belongs to NativeState and is verified by the backend.
@@ -420,6 +508,9 @@ CapturePlan GpuProbe::Impl::make_single_plan(VkQueue queue,const std::map<std::s
                     else if(!same_native_preview_stamp(plan.preview_proposal,stamp))mixed=true;
                 }
                 if(mixed)plan.preview_proposal={};
+#ifdef EVRM_DEV_HELPER
+                snapshot.dev_origin.across(native_preview_subjects().observed_world_lifetime(),dev_helper_view_generation());
+#endif
             }
             for (const auto& item : targets) {
                 if (!limits.count(item.first) || !limits.at(item.first)) continue;
@@ -645,7 +736,14 @@ void GpuProbe::capture_snapshot(const GpuSnapshot& snapshot,uint64_t frame) noex
     }catch(...){}
 }
 bool GpuProbe::needs_transfer_source(const VkBufferCreateInfo& info) const {
-    return enabled() && info.size <= 64u * 1024u * 1024u &&
+    if(!enabled())return false;
+    if(info.size>64u*1024u*1024u){
+        static std::atomic_flag logged=ATOMIC_FLAG_INIT;
+        if(!logged.test_and_set(std::memory_order_relaxed))
+            log_event_lazy([&]{return "probe.buffer.size-limit bytes="+std::to_string(info.size)+" capacity=67108864";});
+        return false;
+    }
+    return
            (info.usage & (VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT)) &&
            !(info.flags & (VK_BUFFER_CREATE_PROTECTED_BIT | VK_BUFFER_CREATE_SPARSE_BINDING_BIT));
 }
@@ -656,16 +754,17 @@ void GpuProbe::buffer_created(VkBuffer buffer, const VkBufferCreateInfo& info) {
     impl->buffers[buffer] = {info.size, info.usage,++impl->buffer_generation,VK_NULL_HANDLE,!info.pNext&&!info.flags};
 }
 void GpuProbe::buffer_destroyed(VkBuffer buffer) {
+#ifdef EVRM_DEV_HELPER
+    dev_helper_source_retired(bits(buffer));
+#endif
     native_preview_subjects().retire_buffer(bits(impl->device),bits(buffer));
     native_preview_trace_retired(bits(buffer));
     if (!enabled()) return;
     {
         std::lock_guard<std::mutex> lock(impl->mutex);
         impl->buffers.erase(buffer);
-        for(auto it=impl->targets.begin();it!=impl->targets.end();) {
-            if(it->second.binding.buffer==buffer)it=impl->targets.erase(it);
-            else ++it;
-        }
+        for (auto& target : impl->targets)
+            if (target && target->buffer == buffer) target.reset();
     }
     // Native destruction happens after this callback. Metadata retirement stops
     // new copies, while this guard lets a copy already in flight finish first.
@@ -688,7 +787,8 @@ void GpuProbe::layout_created(VkDescriptorSetLayout handle, const VkDescriptorSe
         if(layout.inline_safe)for(uint32_t i=0;i<flags->bindingCount;++i)if(flags->pBindingFlags[i]&~VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT)
             layout.inline_unsafe_bindings.insert(info.pBindings[i].binding);
     }
-    for(const auto& binding:bindings)layout.binding_counts[binding.first]=binding.second.descriptorCount;
+    layout.binding_counts.reserve(bindings.size());
+    for(const auto& binding:bindings) layout.binding_counts.emplace_back(binding.first,binding.second.descriptorCount);
     const auto anchor=bindings.find(24);
     layout.anchor_uniform=anchor!=bindings.end()&&anchor->second.descriptorCount==1&&is_uniform(anchor->second.descriptorType);
     layout.anchor_dynamic=layout.anchor_uniform&&anchor->second.descriptorType==VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
@@ -717,24 +817,60 @@ void GpuProbe::layout_destroyed(VkDescriptorSetLayout handle) {
 void GpuProbe::sets_allocated(const VkDescriptorSetAllocateInfo& info, const VkDescriptorSet* sets) {
     if (!enabled()) return;
     std::lock_guard<std::mutex> lock(impl->mutex);
+    if (!info.descriptorSetCount) return;
+    auto& members = impl->pool_sets[info.descriptorPool];
     for (uint32_t i = 0; i < info.descriptorSetCount; ++i) {
-        DescriptorSet set; set.pool = info.descriptorPool;set.version=++impl->descriptor_version;set.generation=++impl->descriptor_generation;
-        const auto layout = impl->layouts.find(info.pSetLayouts[i]);
-        if (layout != impl->layouts.end()) set.layout = layout->second;
-        impl->sets[sets[i]] = std::move(set);
+        const auto handle = sets[i];
+        // Vulkan already reused the handle. If indexing fails, neither the
+        // provisional entry nor the previous allocation is valid evidence.
+        try {
+            auto [it, inserted] = impl->sets.try_emplace(handle);
+            auto& set = it->second;
+            auto index = set.pool_index;
+            if (inserted || set.pool != info.descriptorPool) {
+                index = members.size();
+                try {
+                    members.push_back(handle);
+                } catch (...) {
+                    if (!inserted) impl->unlink_set(set);
+                    impl->sets.erase(it);
+                    throw;
+                }
+                if (!inserted) impl->unlink_set(set);
+            }
+            if (!inserted) set = {};
+            set.pool = info.descriptorPool;
+            set.pool_index = index;
+            set.version = ++impl->descriptor_version;
+            set.generation = ++impl->descriptor_generation;
+            const auto layout = impl->layouts.find(info.pSetLayouts[i]);
+            if (layout != impl->layouts.end()) set.layout = layout->second;
+        } catch (...) {
+            if (members.empty()) impl->pool_sets.erase(info.descriptorPool);
+            throw;
+        }
     }
 }
 void GpuProbe::sets_freed(uint32_t count, const VkDescriptorSet* sets) {
     if (!enabled()) return;
     std::lock_guard<std::mutex> lock(impl->mutex);
-    for (uint32_t i = 0; i < count; ++i) impl->sets.erase(sets[i]);
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto it = impl->sets.find(sets[i]);
+        if (it == impl->sets.end()) continue;
+        impl->unlink_set(it->second);
+        impl->sets.erase(it);
+    }
 }
 void GpuProbe::pool_reset(VkDescriptorPool pool) {
     if (!enabled()) return;
     std::lock_guard<std::mutex> lock(impl->mutex);
-    for (auto it = impl->sets.begin(); it != impl->sets.end();) {
-        if (it->second.pool == pool) it = impl->sets.erase(it); else ++it;
+    const auto members = impl->pool_sets.find(pool);
+    if (members == impl->pool_sets.end()) return;
+    for (auto handle : members->second) {
+        const auto it = impl->sets.find(handle);
+        if (it != impl->sets.end() && it->second.pool == pool) impl->sets.erase(it);
     }
+    impl->pool_sets.erase(members);
 }
 void GpuProbe::descriptors_written(uint32_t count, const VkWriteDescriptorSet* writes) {
     if (!enabled()) return;
@@ -751,9 +887,7 @@ void GpuProbe::descriptors_written(uint32_t count, const VkWriteDescriptorSet* w
         }
         found->second.version=++impl->descriptor_version;
         for (uint32_t j = 0; j < write.descriptorCount; ++j) {
-            found->second.buffers[{write.dstBinding, write.dstArrayElement + j}] = write.pBufferInfo[j];
-            if(impl->anchor_enabled){const auto buffer=impl->buffers.find(write.pBufferInfo[j].buffer);
-                found->second.buffer_generations[{write.dstBinding,write.dstArrayElement+j}]=buffer==impl->buffers.end()?0:buffer->second.generation;}
+            impl->write_buffer(found->second, {write.dstBinding, write.dstArrayElement + j}, write.pBufferInfo[j]);
         }
         if(ambiguous)impl->invalidate_optional_provenance(found->second);
     }
@@ -771,12 +905,17 @@ void GpuProbe::descriptors_copied(uint32_t count, const VkCopyDescriptorSet* cop
         if(source==impl->sets.end()){if(ambiguous)impl->invalidate_optional_provenance(destination->second);continue;}
         destination->second.version=++impl->descriptor_version;
         for (uint32_t j = 0; j < copy.descriptorCount; ++j) {
-            const auto value = source->second.buffers.find({copy.srcBinding, copy.srcArrayElement + j});
-            if (value != source->second.buffers.end()) {
-                destination->second.buffers[{copy.dstBinding, copy.dstArrayElement + j}] = value->second;
-                if(impl->anchor_enabled){const auto generation=source->second.buffer_generations.find({copy.srcBinding,copy.srcArrayElement+j});
-                    destination->second.buffer_generations[{copy.dstBinding,copy.dstArrayElement+j}]=generation==source->second.buffer_generations.end()?0:generation->second;
-                    if(generation==source->second.buffer_generations.end()||!generation->second)ambiguous=true;}
+            const auto* value = source->second.find({copy.srcBinding, copy.srcArrayElement + j});
+            if (value) {
+                // A same-set insertion can relocate the source. Snapshot this
+                // element only, preserving sequential copy semantics.
+                const auto saved = *value;
+                auto& dest = destination->second.upsert({copy.dstBinding, copy.dstArrayElement + j});
+                dest.info = saved.info;
+                if (impl->anchor_enabled) {
+                    dest.generation = saved.generation.value_or(0);
+                    if (!saved.generation || !*saved.generation) ambiguous = true;
+                }
             }else if(impl->anchor_enabled)ambiguous=true;
         }
         if(ambiguous)impl->invalidate_optional_provenance(destination->second);
@@ -806,9 +945,7 @@ void GpuProbe::template_written(VkDescriptorSet handle, VkDescriptorUpdateTempla
         for (uint32_t i = 0; i < entry.descriptorCount; ++i) {
             VkDescriptorBufferInfo buffer{};
             std::memcpy(&buffer, static_cast<const char*>(data) + entry.offset + i * entry.stride, sizeof(buffer));
-            set->second.buffers[{entry.dstBinding, entry.dstArrayElement + i}] = buffer;
-            if(impl->anchor_enabled){const auto native=impl->buffers.find(buffer.buffer);
-                set->second.buffer_generations[{entry.dstBinding,entry.dstArrayElement+i}]=native==impl->buffers.end()?0:native->second.generation;}
+            impl->write_buffer(set->second, {entry.dstBinding, entry.dstArrayElement + i}, buffer);
         }
     }
     if(ambiguous)impl->invalidate_optional_provenance(set->second);
@@ -838,8 +975,8 @@ void GpuProbe::sets_bound(VkCommandBuffer command,VkPipelineBindPoint point,VkPi
             }
             if(slot!=2||!valid||!set->second.description().anchor_uniform)continue;
             if(set->second.description().anchor_dynamic&&(!impl->uniform_alignment||anchor_dynamic%impl->uniform_alignment))continue;
-            const auto value=set->second.buffers.find({24,0});if(value==set->second.buffers.end())continue;
-            if(impl->uniform_alignment&&value->second.offset%impl->uniform_alignment)continue;
+            const auto* value=set->second.find({24,0});if(!value)continue;
+            if(impl->uniform_alignment&&value->info.offset%impl->uniform_alignment)continue;
             state.binding={handles[i],24,anchor_dynamic};state.set_generation=set->second.generation;state.has_binding=true;
         }
         return;
@@ -847,46 +984,72 @@ void GpuProbe::sets_bound(VkCommandBuffer command,VkPipelineBindPoint point,VkPi
     if(point!=VK_PIPELINE_BIND_POINT_GRAPHICS)return;
     std::lock_guard<std::mutex> lock(impl->mutex);
     auto& command_state=impl->commands[command];
-    if(command_state.bound_layout!=layout)command_state.bindings.clear();
-    command_state.bound_layout=layout;
-    uint32_t dynamic_index{};
+    if (command_state.bound_layout != layout) command_state.bindings = {};
+    command_state.bound_layout = layout;
+    std::size_t dynamic_index = 0;
+    bool offsets_known = true;
     for (uint32_t i = 0; i < count; ++i) {
-        const auto slot=uint64_t(first_set)+i;
-        auto clear_role=[&](const char* role){command_state.bindings.erase(role);impl->targets.erase(role);};
-        if(slot==0){clear_role("skin");clear_role("previous-skin");}
-        if(slot==1)clear_role("camera");
-        if(slot==2){clear_role("mesh-draw");clear_role("instances");clear_role("culled-instances");}
-        const auto set = impl->sets.find(handles[i]);
-        if (set == impl->sets.end()) continue;
-        std::map<std::pair<uint32_t, uint32_t>, uint32_t> dynamics;
-        for (const auto& binding : set->second.description().dynamic_bindings) {
-            if (dynamic_index < dynamic_count) dynamics[binding] = offsets[dynamic_index];
-            ++dynamic_index;
-        }
-        auto take = [&](uint32_t binding, const char* role) {
-            const auto key = std::make_pair(binding, 0u);
-            const auto found = set->second.buffers.find(key);
-            if (found == set->second.buffers.end()) return;
-            auto value = found->second;
-            const auto dynamic = dynamics.find(key);
-            if (dynamic != dynamics.end()) value.offset += dynamic->second;
-            if (impl->logged_roles.insert(role).second) log_event("probe.binding.available role=" + std::string(role));
-            impl->targets[role] = {role, value};
-            command_state.bindings[role]={handles[i],binding,dynamic==dynamics.end()?0:dynamic->second};
-            if(binding==4)native_preview_trace_event(bits(value.buffer),NativePreviewTraceStage::Bindings);
+        const auto slot = uint64_t(first_set) + i;
+        auto clear_role = [&](Role role) {
+            command_state.bindings[role_index(role)].reset();
+            impl->targets[role_index(role)].reset();
         };
-        if(slot==0&&set->second.description().kind==SetKind::global){take(5,"skin");take(6,"previous-skin");}
-        if(slot==1&&set->second.description().kind==SetKind::camera)take(16,"camera");
-        if(slot==2&&set->second.description().kind==SetKind::model){take(1,"mesh-draw");take(4,"instances");take(5,"culled-instances");}
+        if (slot == 0) { clear_role(Role::skin); clear_role(Role::previous_skin); }
+        if (slot == 1) clear_role(Role::camera);
+        if (slot == 2) { clear_role(Role::mesh_draw); clear_role(Role::instances); clear_role(Role::culled_instances); }
+        // Still clear every affected slot after losing the offset cursor.
+        if (!offsets_known) continue;
+        const auto set = impl->sets.find(handles[i]);
+        if (set == impl->sets.end()) {
+            offsets_known = dynamic_count == 0;
+            continue;
+        }
+
+        // All observed layouts consume their entire slice, including arrays
+        // and sets whose kind does not match the slot.
+        const auto& description = set->second.description();
+        const auto& dynamics = description.dynamic_bindings;
+        const auto begin = dynamic_index;
+        dynamic_index += dynamics.size();
+        std::size_t cursor = 0;
+        auto take = [&](uint32_t binding, Role role) {
+            const BindingKey key{binding, 0};
+            const auto* found = set->second.find(key);
+            if (!found) return;
+            // Both the retained layout and the role requests are in binding order.
+            while (cursor < dynamics.size() && dynamics[cursor] < key) ++cursor;
+            const auto pos = begin + cursor;
+            const uint32_t dynamic = pos < dynamic_index && dynamics[cursor] == key &&
+                pos < dynamic_count && offsets ? offsets[pos] : 0;
+            auto value = found->info;
+            value.offset += dynamic;
+            const auto r = role_index(role);
+            const auto bit = static_cast<uint8_t>(1u << r);
+            if (!(impl->logged_roles & bit)) {
+                impl->logged_roles |= bit;
+                log_event("probe.binding.available role=" + std::string(role_names[r]));
+            }
+            impl->targets[r] = value;
+            command_state.bindings[r] = BoundTarget{handles[i], binding, dynamic};
+            if (binding == 4) native_preview_trace_event(bits(value.buffer), NativePreviewTraceStage::Bindings);
+        };
+        if (slot == 0 && description.kind == SetKind::global) { take(5, Role::skin); take(6, Role::previous_skin); }
+        if (slot == 1 && description.kind == SetKind::camera) take(16, Role::camera);
+        if (slot == 2 && description.kind == SetKind::model) {
+            take(1, Role::mesh_draw); take(4, Role::instances); take(5, Role::culled_instances);
+        }
     }
 }
 void GpuProbe::command_begin(VkCommandBuffer command) {if(!enabled())return;std::lock_guard<std::mutex> copies(impl->readback_mutex);impl->cancel_recorded(command);std::lock_guard<std::mutex> lock(impl->mutex);auto& state=impl->commands[command];state={};state.generation=++impl->command_generation;
+#ifdef EVRM_DEV_HELPER
+    state.dev_origin=DevCaptureLifetime(native_preview_subjects().observed_world_lifetime(),dev_helper_view_generation());
+#endif
 }
 void GpuProbe::command_freed(uint32_t count,const VkCommandBuffer* commands) {if(!enabled())return;std::lock_guard<std::mutex> copies(impl->readback_mutex);for(uint32_t i=0;i<count;++i)impl->cancel_recorded(commands[i]);std::lock_guard<std::mutex> lock(impl->mutex);for(uint32_t i=0;i<count;++i){impl->commands.erase(commands[i]);impl->command_pools.erase(commands[i]);}}
 void GpuProbe::pipeline_bound(VkCommandBuffer command,bool model,VkPipelineLayout layout) {
     if(!enabled())return;
     std::lock_guard<std::mutex> lock(impl->mutex);auto& state=impl->commands[command];state.model=model;state.expected_layout=layout;
-    if(model&&state.bound_layout!=layout)state.bindings.clear();
+    if(model&&state.bound_layout!=layout)state.bindings = {};
 }
 void GpuProbe::compute_pipeline_bound(VkCommandBuffer command,bool known,VkPipelineLayout layout) {
     if(!player_anchor_capture_enabled())return;
@@ -910,10 +1073,14 @@ void GpuProbe::draw_indexed_indirect(VkCommandBuffer command,VkBuffer buffer,VkD
     if(!enabled()||!count)return;
     std::lock_guard<std::mutex> lock(impl->mutex);auto& state=impl->commands[command];
     if(!state.model||!state.expected_layout||state.bound_layout!=state.expected_layout)return;
-    for(const auto* role:{"camera","skin","instances","mesh-draw","culled-instances"})if(!state.bindings.count(role))return;
+    for (auto role : {Role::camera, Role::skin, Role::instances, Role::mesh_draw, Role::culled_instances})
+        if (!state.bindings[role_index(role)]) return;
     const auto stamp=native_preview_subject_thread().working;
     state.draws.push_back({buffer,count_buffer,offset,count_offset,count,stride,state.bindings,
         native_preview_subjects().current(stamp)?stamp:NativePreviewStamp{}});
+#ifdef EVRM_DEV_HELPER
+    state.draws.back().dev_origin=state.dev_origin;state.draws.back().dev_origin.across(native_preview_subjects().observed_world_lifetime(),dev_helper_view_generation());
+#endif
 }
 void GpuProbe::execute(VkCommandBuffer command,uint32_t count,const VkCommandBuffer* children) {
     if(!enabled())return;

@@ -29,7 +29,10 @@ EVRM_EXPORT VkResult VKAPI_CALL vkCreateBuffer(VkDevice device, const VkBufferCr
         result = next(device, info, allocator, buffer);
     }
     if (result == VK_SUCCESS) observe(state, [&](evrm::GpuProbe& probe) { probe.buffer_created(*buffer, actual); });
-    if (result == VK_SUCCESS) observe_trace(state, [&](evrm::CommandTraceRuntime& trace) { trace.buffer_created(*buffer, actual); });
+#ifdef EVRM_DEV_HELPER
+    if(result==VK_SUCCESS){evrm::DevResourceFact fact;fact.kind=evrm::DevResourceKind::Buffer;fact.size_known=true;fact.bytes=actual.size;fact.usage=actual.usage;
+        evrm::dev_helper_resource_created(std::uint64_t(reinterpret_cast<std::uintptr_t>(device)),std::uint64_t(reinterpret_cast<std::uintptr_t>(*buffer)),fact);}
+#endif
     if(result==VK_SUCCESS&&state->native){
         auto source_guard=state->native->native_source_guard();
         observe_native(state,[&](evrm::NativeState& native){native.buffer_created(*buffer,actual);});
@@ -42,6 +45,9 @@ EVRM_EXPORT void VKAPI_CALL vkDestroyBuffer(VkDevice device, VkBuffer buffer, co
     const auto state = device_state(device);
     const auto next = device_proc<PFN_vkDestroyBuffer>(state, "vkDestroyBuffer");
     if (!next) return;
+#ifdef EVRM_DEV_HELPER
+    evrm::dev_helper_resource_retired(std::uint64_t(reinterpret_cast<std::uintptr_t>(device)),std::uint64_t(reinterpret_cast<std::uintptr_t>(buffer)),evrm::DevResourceKind::Buffer);
+#endif
     observe(state, [&](evrm::GpuProbe& probe) { probe.buffer_destroyed(buffer); });
     {
         std::unique_lock<std::mutex> source_guard;
@@ -56,7 +62,6 @@ EVRM_EXPORT void VKAPI_CALL vkDestroyBuffer(VkDevice device, VkBuffer buffer, co
         if(state->native)if(auto* memory=state->native->image_memory())memory->buffer_destroyed(buffer);
         next(device, buffer, allocator);
     }
-    observe_trace(state, [&](evrm::CommandTraceRuntime& trace) { trace.buffer_destroyed(buffer); });
 }
 EVRM_EXPORT VkResult VKAPI_CALL vkAllocateMemory(VkDevice device,const VkMemoryAllocateInfo* info,const VkAllocationCallbacks* allocator,VkDeviceMemory* memory) {
     const auto state=device_state(device);const auto next=device_proc<PFN_vkAllocateMemory>(state,"vkAllocateMemory");if(!next)return VK_ERROR_INITIALIZATION_FAILED;
@@ -283,7 +288,6 @@ EVRM_EXPORT void VKAPI_CALL vkCmdBindDescriptorSets(VkCommandBuffer command, VkP
     next(command, point, layout, first, count, sets, dynamic_count, dynamic_offsets);
     observe(state, [&](evrm::GpuProbe& probe) { probe.sets_bound(command, point, layout,first,count, sets, dynamic_count, dynamic_offsets); });
     observe_native(state, [&](evrm::NativeState& native) { native.sets_bound(command,point,layout,first,count,sets,dynamic_count,dynamic_offsets); });
-    observe_trace(state, [&](evrm::CommandTraceRuntime& trace) { trace.collector().bind_descriptor_sets(command, point, layout, first, count, sets, dynamic_count, dynamic_offsets); });
 }
 EVRM_EXPORT VkResult VKAPI_CALL vkCreatePipelineLayout(VkDevice device,const VkPipelineLayoutCreateInfo* info,const VkAllocationCallbacks* allocator,VkPipelineLayout* layout) {
     const auto state=device_state(device);const auto next=device_proc<PFN_vkCreatePipelineLayout>(state,"vkCreatePipelineLayout");if(!next)return VK_ERROR_INITIALIZATION_FAILED;
@@ -311,7 +315,6 @@ EVRM_EXPORT void VKAPI_CALL vkGetDeviceQueue(VkDevice device, uint32_t family, u
         {std::lock_guard<std::mutex> guard(state->queue_table_mutex);state->queue_families[*queue]=family;}
         observe_native(state,[&](evrm::NativeState& native){native.cube_queue_observed(*queue,family);});
         observe_graphics(state, [&](evrm::GraphicsState& graphics) { graphics.queue_observed(*queue, family); });
-    observe_trace(state, [&](evrm::CommandTraceRuntime& trace) { trace.collector().queue_known(*queue, family); });
     }
 }
 EVRM_EXPORT void VKAPI_CALL vkGetDeviceQueue2(VkDevice device, const VkDeviceQueueInfo2* info, VkQueue* queue) {
@@ -325,7 +328,6 @@ EVRM_EXPORT void VKAPI_CALL vkGetDeviceQueue2(VkDevice device, const VkDeviceQue
         if(info&&!info->flags&&!info->pNext){std::lock_guard<std::mutex> guard(state->queue_table_mutex);state->queue_families[*queue]=info->queueFamilyIndex;}
         if(info&&!info->flags&&!info->pNext)observe_native(state,[&](evrm::NativeState& native){native.cube_queue_observed(*queue,info->queueFamilyIndex);});
         observe_graphics(state, [&](evrm::GraphicsState& graphics) { graphics.queue_observed(*queue, info->queueFamilyIndex); });
-    observe_trace(state, [&](evrm::CommandTraceRuntime& trace) { trace.collector().queue_known(*queue, info->queueFamilyIndex); });
     }
 }
 EVRM_EXPORT VkResult VKAPI_CALL vkCreateFence(VkDevice device,const VkFenceCreateInfo* info,const VkAllocationCallbacks* allocator,VkFence* fence){

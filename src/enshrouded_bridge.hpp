@@ -56,8 +56,7 @@ struct PlayerFrame {
 class EnshroudedBridge {
 public:
     EnshroudedBridge(const std::filesystem::path& profile_path,
-                     const std::filesystem::path& catalog_path,
-                     const std::string& verified_exe_sha256);
+                     const std::filesystem::path& catalog_path);
     bool ready() const noexcept;
     const std::string& error() const noexcept;
     // Requires submitted culled_spans in descriptor-relative 8-byte records.

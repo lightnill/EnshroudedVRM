@@ -18,6 +18,8 @@ DWORD WINAPI run(void* raw)noexcept{
     auto& state=*static_cast<Service*>(raw);SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
     try{
         const auto disk=read_mod_settings(state.path);bool edited=false;
+        const bool safe_to_save=disk.status==ModSettingsStatus::Loaded||disk.status==ModSettingsStatus::Missing;
+        if(!safe_to_save)save_failed.store(true,std::memory_order_release);
         {std::lock_guard<std::mutex> guard(changes);
             edited=bool(mailbox.ticket());
             if(disk.status==ModSettingsStatus::Loaded)mailbox.accept_loaded(disk.settings);
@@ -30,7 +32,7 @@ DWORD WINAPI run(void* raw)noexcept{
                 const auto result=WaitForSingleObject(state.event,DWORD(deadline-now));if(result==WAIT_FAILED)return 0;
                 const auto current=mailbox.ticket();if(current!=ticket){ticket=current;deadline=GetTickCount64()+300;}}
             const auto value=ticket?ticket->settings:ModSettings{};
-            const auto saved=state.save_available&&write_mod_settings(state.path,value);save_failed.store(!saved,std::memory_order_release);
+            const auto saved=safe_to_save&&state.save_available&&write_mod_settings(state.path,value);save_failed.store(!saved,std::memory_order_release);
             log_event(saved?"mod-settings.saved":"mod-settings.save-failed");
         }
     }catch(...){save_failed.store(true,std::memory_order_release);loaded.store(true,std::memory_order_release);log_event("mod-settings.background-failed");}

@@ -1,6 +1,14 @@
 #include "avatar_load_diagnostics.hpp"
 #define VK_NO_PROTOTYPES
 #include "native_backend.hpp"
+#ifdef EVRM_DEV_HELPER
+#include "dev_helper_renderer.hpp"
+#include "dev_pose_deadline.hpp"
+#endif
+#if defined(EVRM_DEV_HELPER)||defined(EVRM_NATIVE_BACKEND_TESTING)
+#define EVRM_PLAYER_FALLBACK_FACTS 1
+#include "dev_helper_series.hpp"
+#endif
 #include "native_surface_material.hpp"
 #include "native_mtoon_probe_graph.hpp"
 #include "native_mtoon_probe_graph_backing.hpp"
@@ -92,7 +100,8 @@ NativeBodyShaderIdentity body_identity(const NativePipelineState& state){
     id.tess_evaluation_bytes=state.tess_evaluation_bytes;id.tess_evaluation_digest=state.tess_evaluation_digest;return id;
 }
 const char* owner_phase_name(NativeOwnerObservationPhase phase)noexcept{
-    constexpr const char* names[]={"none","adapter","image","owners","registry","census","equipment","services","models","capture-verify","submission-verify"};
+    constexpr const char* names[]={"none","adapter","image","owners","registry","census","equipment","services","models","capture-verify","submission-verify","system-function"};
+    static_assert(std::size(names)==static_cast<unsigned>(NativeOwnerObservationPhase::system_function)+1);
     const auto index=static_cast<unsigned>(phase);return index<sizeof(names)/sizeof(names[0])?names[index]:"unknown";
 }
 const char* owner_failure_name(NativeOwnerFailureLocation location)noexcept{
@@ -418,8 +427,32 @@ VkDescriptorBufferInfo index_binding(const Bundle& b){return b.skin?b.assets->sk
 struct NativeBackend::Impl {
     Context context;MainDrawDescriptorCache draw_descriptor_banks;NativeState metadata;PFN_vkSetDeviceLoaderData set_loader{};std::filesystem::path shader_directory;
     std::filesystem::path artifact_probe_file;
+#ifdef EVRM_DEV_HELPER
+    std::uint64_t artifact_probe_checked=0;
+    unsigned artifact_probe_value=0;
+    bool artifact_probe_read=false,artifact_probe_announced=false;
+#endif
     float artifact_mode(std::uint64_t now)noexcept {
+#ifdef EVRM_DEV_HELPER
+        if(artifact_probe_file.empty())return 0.f;
+        if(!artifact_probe_read||now<artifact_probe_checked||now-artifact_probe_checked>=500) {
+            artifact_probe_read=true;artifact_probe_checked=now;
+            unsigned value=0;
+            try {
+                std::ifstream input(artifact_probe_file,std::ios::binary);
+                char data[3]{};input.read(data,sizeof data);const auto bytes=input.gcount();
+                if((bytes==1||(bytes==2&&data[1]=='\n'))&&data[0]>='0'&&data[0]<='5')value=unsigned(data[0]-'0');
+            }catch(...){}
+            if(!artifact_probe_announced||value!=artifact_probe_value) {
+                try{log_event(value==5?"avatar.artifact-probe mode=vrm-shadow-caster":value==4?"avatar.artifact-probe mode=source-shadow-off":value==3?"avatar.artifact-probe mode=geometry-offset":value==2?"avatar.artifact-probe mode=diffuse-only":value==1?"avatar.artifact-probe mode=emissive-only":"avatar.artifact-probe mode=normal-lit");}catch(...){}
+                artifact_probe_announced=true;
+            }
+            artifact_probe_value=value;
+        }
+        return static_cast<float>(artifact_probe_value);
+#else
         (void)now;return 0.f;
+#endif
     }
     VkInstance instance{};VkPhysicalDevice physical{};PFN_vkGetInstanceProcAddr get_instance{};
     std::unique_ptr<NativeClipPipelines> clips;
@@ -540,6 +573,8 @@ struct NativeBackend::Impl {
     }
 #ifdef EVRM_NATIVE_BACKEND_TESTING
     std::shared_ptr<const NativeBackendTestOwner> test_owner_source;
+    void (*test_before_surface_selection)(const NativeAvatarPublication&)=nullptr;
+    void (*test_before_owner_copy)(const NativeOwnerCandidate&)=nullptr;
 #endif
     bool replacement=false,mesh_enabled=false,replacement_enabled=true;
     std::uint64_t coverage_models=0,coverage_independent=0,coverage_uncovered=0,coverage_sources=0,coverage_accepted=0,coverage_declined=0;
@@ -603,13 +638,23 @@ struct NativeBackend::Impl {
     std::shared_ptr<const NativeAvatarPublication> publication_for(VkBuffer source)const {
         return replacement?native_publication_view(view_publications,reinterpret_cast<std::uintptr_t>(source)):latest;
     }
+#ifdef EVRM_DEV_HELPER
+    // Measurement only: tells the helper which command buffer just read the published pose's identity.
+    void dev_pose_read(const Recording& r)noexcept{for(const auto& item:commands)if(&item.second==&r){dev_helper_pose_event(0,context.device,item.first);return;}}
+#endif
     void observe_ownership_source(Recording& r,const NativeBufferBinding& source){
         r.ownership_closed=false;
         if(!source||!metadata.live(source)){unknown_ownership(r,"source-not-current");return;}
         if(!r.ownership_instances){
             r.ownership_instances=source;
             if(const auto view=publication_for(source.info.buffer)){
+#ifdef EVRM_DEV_HELPER
+                if(view->dev_shadow)view->dev_shadow->touch(false,view->serial,view->presentation_serial);
+#endif
                 r.ownership_window=view->serial;r.ownership_presentation=view->presentation_serial;}
+#ifdef EVRM_DEV_HELPER
+            dev_pose_read(r);
+#endif
             // An absent pose never removes the primary from its presentation.
         }
         if(std::none_of(r.ownership_sources.begin(),r.ownership_sources.end(),[&](const auto& previous){return same_binding(previous,source);})){
@@ -928,7 +973,9 @@ struct NativeBackend::Impl {
     bool refresh_census_owner(Bundle& bundle,std::uint64_t started,std::string& reason,NativeOwnerObservationStats& stats,bool& observation_refreshed) {
         observation_refreshed=false;bundle.owner_refresh={};
         if(!bundle.prepared_owner_hint||stats.phase!=NativeOwnerObservationPhase::submission_verify||
-            stats.failure_location!=NativeOwnerFailureLocation::compare||stats.guard_capture_phase!=NativeOwnerObservationPhase::census)return false;
+            stats.failure_location!=NativeOwnerFailureLocation::compare||
+            (stats.guard_capture_phase!=NativeOwnerObservationPhase::census&&
+             stats.guard_capture_phase!=NativeOwnerObservationPhase::system_function))return false;
         submit_timing.refresh();NativeSubmitStageScope refresh_scope(submit_timing,NativeSubmitStage::Refresh);
         const auto precise_started=std::chrono::steady_clock::now();
         auto& trace=bundle.owner_refresh;trace.attempted=true;
@@ -1009,13 +1056,31 @@ struct NativeBackend::Impl {
             log_event(text);
         }catch(...){}
     }
+    static constexpr std::size_t notice_limit=24;
+    bool publication_reasons_suppressed=false;
     std::vector<std::string> diagnostic_notices;
+    std::vector<std::string> publication_error_reasons;
     std::vector<VkPipeline> clip_unavailable_notices;
     template<class T>T function(const char* name)const{return context.fn<T>(name);}
 #undef F
 #define F(n) function<PFN_##n>(#n)
     void report(const std::string& reason){if(last_reason!=reason){log_event("native-additive.unavailable "+reason);last_reason=reason;}}
-    bool wants_notice(const std::string& key)const{return diagnostic_notices.size()<24 && std::find(diagnostic_notices.begin(),diagnostic_notices.end(),key)==diagnostic_notices.end();}
+    // Called with mutex held. A failed publication drops its evidence but leaves later publications eligible.
+    void decline_publication(const char* reason)noexcept{
+        latest.reset();view_publications.reset();revoke_preparation();
+        try{
+            if(publication_reasons_suppressed)return;
+            if(std::find(publication_error_reasons.begin(),publication_error_reasons.end(),reason)!=publication_error_reasons.end())return;
+            if(publication_error_reasons.size()>=notice_limit){
+                publication_reasons_suppressed=true;
+                log_event("native-publication.declined further reasons suppressed");
+                return;
+            }
+            publication_error_reasons.emplace_back(reason);
+            log_event(std::string("native-publication.declined ")+reason);
+        }catch(...){}
+    }
+    bool wants_notice(const std::string& key)const{return diagnostic_notices.size()<notice_limit && std::find(diagnostic_notices.begin(),diagnostic_notices.end(),key)==diagnostic_notices.end();}
     void notice(const std::string& reason,const std::string& key={}){const auto& identity=key.empty()?reason:key;
         if(!wants_notice(identity))return;
         diagnostic_notices.push_back(identity);log_event("native-additive.diagnostic "+reason);}
@@ -1103,7 +1168,7 @@ struct NativeBackend::Impl {
             if(!replacement||!transparency_output_ready||!direct||!x||!y||!z||!r.bundle||r.bundle->invalid||
                r.tainted||!r.eligible||(!r.transparency.selected&&transparency_selection_attempts>=3))return;
             const auto bound=metadata.observed_bound(command,VK_PIPELINE_BIND_POINT_COMPUTE);if(!bound.valid)return;
-            const auto kind=native_volume_producer(bound.pipeline.compute_bytes,bound.pipeline.compute_digest).stage;
+            const auto kind=bound.pipeline.volume_producer.stage;
             if(kind==NativeVolumeProducer::unsupported)return;
             if(!r.transparency.selected){
                 if(kind!=NativeVolumeProducer::populate)return;
@@ -1164,7 +1229,7 @@ struct NativeBackend::Impl {
         VkShaderModuleCreateInfo info{};info.sType=VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;info.codeSize=words.size()*4;info.pCode=words.data();VkShaderModule result{};
         checked(F(vkCreateShaderModule)(context.device,&info,nullptr,&result),"Native shader");return result;
     }
-    void initialize() {
+    void initialize() try {
         if(initialized)return;
         if(!independent_blend)throw std::runtime_error("Native independentBlend was not enabled");
         if(limits.maxPerStageDescriptorUniformBuffers<65||limits.maxDescriptorSetUniformBuffers<65||limits.maxUniformBufferRange<65536||
@@ -1197,6 +1262,11 @@ struct NativeBackend::Impl {
         checked(F(vkCreateComputePipelines)(context.device,VK_NULL_HANDLE,1,&pipeline,nullptr,&prepare_pipeline),"Native prepare pipeline");
         if(replacement&&artifact_probe_file.empty())initialize_shadow();
         initialized=true;
+    }catch(...){
+        // Shared layout/shader handles may already be installed. Retrying here
+        // would overwrite them; device teardown owns the partial resources.
+        disabled=true;
+        throw;
     }
     bool poll_prepare(NativePrepareWorker::Key key,VkShaderModule module,VkPipeline& pipeline,bool& failed)noexcept {
       try{
@@ -1246,6 +1316,9 @@ struct NativeBackend::Impl {
         const auto bundle_started=std::chrono::steady_clock::now();
         const auto graphics_source=metadata.buffer_binding(metadata.bound(command,VK_PIPELINE_BIND_POINT_GRAPHICS),2,4);
         const auto latest=selected?selected:(replacement?publication_for(graphics_source.info.buffer):this->latest);
+#ifdef EVRM_DEV_HELPER
+        if(latest&&latest->dev_shadow)latest->dev_shadow->touch(true,latest->serial,latest->presentation_serial);
+#endif
         const auto assets=selected_assets?selected_assets:this->assets;
         const auto extent=std::to_string(recording.pass.extent.width)+"x"+std::to_string(recording.pass.extent.height);
         if(!initialized||!latest||!assets||latest->asset!=assets->avatar()||context.uncertain||commands.size()>512){
@@ -1943,12 +2016,24 @@ NativeBackend::NativeBackend(VkInstance instance,VkPhysicalDevice physical,VkDev
     // One fixed, opt-in local diagnostic flag. Missing/unreadable stays off.
     {std::error_code error;impl->profiling_requested=std::filesystem::is_regular_file(shaders.parent_path()/"native-profile.enabled",error)&&!error;
         impl->submit_timing.set_detail_enabled(impl->profiling_requested);}
+#ifdef EVRM_DEV_HELPER
+    try {
+        wchar_t probe_path[32768]{};
+        const auto length=GetEnvironmentVariableW(L"ENSHROUDED_VRM_ARTIFACT_PROBE_FILE",probe_path,32768);
+        if(length>0&&length<32768)impl->artifact_probe_file=std::filesystem::path(probe_path);
+    }catch(...){}
+#endif
     impl->instance=instance;impl->physical=physical;impl->get_instance=get_instance;
     impl->independent_blend=independent_blend;impl->partially_bound=partially_bound;impl->mesh_enabled=mesh_enabled;
-    if(original_features)impl->mtoon_enabled=*original_features;impl->mtoon_api_version=request_api_version;
-    const auto memory=reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(get_instance(instance,"vkGetPhysicalDeviceMemoryProperties"));memory(physical,&impl->context.memory);
-    const auto properties=reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(get_instance(instance,"vkGetPhysicalDeviceProperties"));VkPhysicalDeviceProperties value{};properties(physical,&value);impl->limits=value.limits;
-    if(value.apiVersion<VK_API_VERSION_1_3)throw std::runtime_error("Native shaders require a Vulkan 1.3 physical device");
+    if(original_features)impl->mtoon_enabled=*original_features;
+    if(!get_instance||!get)throw std::runtime_error("Native Vulkan dispatch resolver unavailable");
+    const auto memory=reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(get_instance(instance,"vkGetPhysicalDeviceMemoryProperties"));
+    const auto properties=reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(get_instance(instance,"vkGetPhysicalDeviceProperties"));
+    if(!memory)throw std::runtime_error("Native vkGetPhysicalDeviceMemoryProperties unavailable");
+    if(!properties)throw std::runtime_error("Native vkGetPhysicalDeviceProperties unavailable");
+    memory(physical,&impl->context.memory);
+    VkPhysicalDeviceProperties value{};properties(physical,&value);impl->limits=value.limits;
+    impl->mtoon_api_version=(std::min)(request_api_version?request_api_version:VK_API_VERSION_1_0,value.apiVersion);
     impl->replacement=replacement;
     if(replacement||partially_bound)impl->image_memory=std::make_unique<NativeImageMemory>(impl->context.memory,impl->limits.bufferImageGranularity);
     try{impl->transparency_output_ready=impl->transparency_trace.set_output([](const std::string& line){log_event(line);});}catch(...){}
@@ -2009,7 +2094,7 @@ NativeAvatarUploadState NativeBackend::prepare_model(VkQueue queue,std::uint32_t
         if(impl->queue&&(impl->queue!=queue||impl->family!=family))return NativeAvatarUploadState::Failed;
         impl->queue=queue;impl->family=family;impl->initialize();impl->ensure_asset_stager();
         return impl->asset_stager->update(queue,family,candidate->generation,candidate->model->asset,candidate->model->skin);
-    }catch(const std::exception& error){try{impl->report(error.what());}catch(...){}return NativeAvatarUploadState::Failed;}catch(...){return NativeAvatarUploadState::Failed;}
+    }catch(const std::exception& error){try{std::lock_guard<std::mutex> lock(impl->mutex);impl->report(error.what());}catch(...){}return NativeAvatarUploadState::Failed;}catch(...){return NativeAvatarUploadState::Failed;}
 }
 bool NativeBackend::activate_model(const AvatarCandidate& candidate,bool(*commit)(void*,std::uint64_t)noexcept,void* context)noexcept {
     try{std::unique_lock<std::mutex> guard(impl->mutex);
@@ -2073,8 +2158,25 @@ MToonMenuStatus NativeBackend::mtoon_menu_status(const std::shared_ptr<const Ava
         return out;
     }catch(...){out.state=MToonMenuState::WorldUnavailable;return out;}
 }
+#ifdef EVRM_PLAYER_FALLBACK_FACTS
+bool NativeBackend::player_fallback_facts(DevFallbackFact& out,std::uint64_t now)const noexcept {
+    try{std::unique_lock<std::mutex> guard(impl->mutex,std::try_to_lock);if(!guard.owns_lock())return false;
+        out={};out.sample_ms=now;const auto& test=impl->player_test;out.armed=test.enabled;out.started=test.enabled&&test.started;
+        out.elapsed_ms=out.started&&now>=test.started?now-test.started:0;out.sequence=impl->player_test_sequence;out.phases=impl->player_test_rows;
+        auto& mix=out.owners;mix.read_ms=impl->player_observed_at;
+        mix.known=impl->player_observation_valid&&impl->player_availability.size()==impl->player_requested_subjects.size();
+        if(mix.known)for(std::size_t i=0;i<impl->player_availability.size();++i){const bool local=impl->player_requested_subjects[i].empty();const auto status=impl->player_availability[i];
+            ++mix.requested;mix.local_requested=mix.local_requested||local;
+            if(status==NativePlayerOwnerStatus::Ready){++mix.ready;mix.local_ready=mix.local_ready||local;}
+            else if(status==NativePlayerOwnerStatus::EntityAbsent)++mix.absent;
+            else if(status==NativePlayerOwnerStatus::AssociationUnavailable)++mix.association_unavailable;else ++mix.owner_unavailable;}
+        return true;
+    }catch(...){return false;}
+}
+#endif
 void NativeBackend::publish(VkQueue queue,uint32_t family,std::shared_ptr<const NativeAvatarPublication> publication,std::uint64_t source_buffer_epoch)noexcept {
-    try{std::lock_guard<std::mutex> lock(impl->mutex);if(!impl->replacement_enabled)return;impl->observe_image_disable();impl->latest=std::move(publication);if(!impl->latest||impl->disabled||impl->context.uncertain){impl->view_publications.reset();impl->revoke_preparation();return;}
+    try{std::lock_guard<std::mutex> lock(impl->mutex);
+      try{if(!impl->replacement_enabled)return;impl->observe_image_disable();impl->latest=std::move(publication);if(!impl->latest||impl->disabled||impl->context.uncertain){impl->view_publications.reset();impl->revoke_preparation();return;}
         impl->view_publications=impl->latest;
         impl->latest_source={};
         if(impl->replacement) {
@@ -2096,7 +2198,7 @@ void NativeBackend::publish(VkQueue queue,uint32_t family,std::shared_ptr<const 
             impl->latest_source=source;
         }
         if(impl->queue&&(impl->queue!=queue||impl->family!=family)){impl->revoke_preparation();impl->disabled=true;impl->report("queue changed");return;}impl->queue=queue;impl->family=family;
-        if(!impl->assets&&impl->latest->asset&&std::any_of(impl->latest->asset->materials.begin(),impl->latest->asset->materials.end(),[](const vrm::Material& m){return m.alpha==vrm::AlphaMode::Blend;})){
+        if(!impl->players_managed&&!impl->assets&&impl->latest->asset&&std::any_of(impl->latest->asset->materials.begin(),impl->latest->asset->materials.end(),[](const vrm::Material& m){return m.alpha==vrm::AlphaMode::Blend;})){
             NativeMaterialPlan plan;if(!publication_material_plan(*impl->latest,plan)){impl->revoke_preparation();impl->report("mixed publication material partition declined before upload");return;}
         }
         impl->initialize();
@@ -2121,7 +2223,7 @@ void NativeBackend::publish(VkQueue queue,uint32_t family,std::shared_ptr<const 
             impl->assets=impl->asset_stager->take_ready(UINT64_MAX,impl->latest->asset);
         }
         try{if(impl->wants_notice("publication-ready"))impl->notice("publication-ready parts="+std::to_string(impl->latest->parts.size())+" vertices="+std::to_string(impl->latest->geometry?impl->latest->geometry->vertices.size():0),"publication-ready");}catch(...){}
-        if(impl->assets->avatar()!=impl->latest->asset){impl->revoke_preparation();impl->report("model has not completed its activation transaction");return;}
+        if(!impl->assets||impl->assets->avatar()!=impl->latest->asset){impl->revoke_preparation();impl->report("model has not completed its activation transaction");return;}
         impl->refresh_surface_assets();
         if(impl->replacement&&impl->owner_process){const auto started=std::chrono::steady_clock::now();
             const auto hint=impl->pose_owner_state.preparation_hint();
@@ -2129,7 +2231,9 @@ void NativeBackend::publish(VkQueue queue,uint32_t family,std::shared_ptr<const 
             if(world){const auto source=impl->metadata.buffer(reinterpret_cast<VkBuffer>(static_cast<std::uintptr_t>(world->source_instances)));
                 impl->tool_slots.advance(*impl->owner_process,world,source.generation);}
             impl->resource_timing(4,started);}
-    }catch(const std::exception& e){impl->revoke_preparation();impl->disabled=true;try{impl->report(e.what());}catch(...){}}catch(...){impl->revoke_preparation();impl->disabled=true;}
+      }catch(const std::exception& e){impl->decline_publication(e.what());}
+      catch(...){impl->decline_publication("unknown exception");}
+    }catch(...){}
 }
 #include "native_player_models.inl"
 void NativeBackend::pipeline_layout_created(VkPipelineLayout layout,const VkPipelineLayoutCreateInfo& info)noexcept {
@@ -2172,7 +2276,13 @@ void NativeBackend::incoming_rendering(VkCommandBuffer command,const VkRendering
         impl->observe_rendering(r,info);impl->begin_mtoon_raster(r,command,info);
         if(r.bundle)impl->each_subject(r,[&](Recording& subject){impl->mixed_rendering(subject,info);});else impl->mixed_rendering(r,info);
         if(impl->replacement&&r.pass.supported) {
+#ifdef EVRM_DEV_HELPER
+            dev_helper_pose_event(0,impl->context.device,command);
+#endif
             const auto view=r.ownership_instances?impl->publication_for(r.ownership_instances.info.buffer):impl->view_publications;
+#ifdef EVRM_DEV_HELPER
+            if(view&&view->dev_shadow)view->dev_shadow->touch(false,view->serial,view->presentation_serial);
+#endif
             const auto window=view?view->serial:r.ownership_window;
             if(r.affected_pass&&r.ownership_window!=window){r.tainted=true;impl->unknown_ownership(r,"publication-window");}
             if(!r.affected_pass){r.affected_pass=true;r.ownership_window=window;r.ownership_presentation=view?view->presentation_serial:0;}
@@ -2201,6 +2311,9 @@ void NativeBackend::before_rendering(VkCommandBuffer command,const VkRenderingIn
         if(!r.eligible||r.tainted||r.bundle||!r.pass.supported||r.pass.kind!=NativePipelineKind::visibility||impl->disabled)return;
         if(!r.compute_producer||!r.first_count||!r.first_indirect){r.tainted=true;impl->unknown_ownership(r,"visibility-window");impl->notice("visibility-window-missed producer="+std::to_string(r.compute_producer)+" counted-draw="+std::to_string(static_cast<bool>(r.first_count)));return;}
         impl->clip_diagnostic(impl->metadata.observed_bound(command,VK_PIPELINE_BIND_POINT_GRAPHICS),"first-visibility","unobserved");
+#ifdef EVRM_DEV_HELPER
+        dev_helper_pose_event(1,impl->context.device,command);
+#endif
         auto b=impl->make_player_bundle(r,command);if(!b){r.tainted=true;impl->notice("current native preparation context unavailable","context-unavailable");return;}
         const auto compute=impl->metadata.bound(command,VK_PIPELINE_BIND_POINT_COMPUTE);auto& context=impl->context;
         r.bundle=b;impl->each_bundle(b,[](Bundle& subject){subject.visibility_passes=1;}); // Retain before the first recorded private command.
@@ -2222,7 +2335,7 @@ void NativeBackend::before_rendering(VkCommandBuffer command,const VkRenderingIn
         context.fn<PFN_vkCmdBindDescriptorSets>("vkCmdBindDescriptorSets")(command,VK_PIPELINE_BIND_POINT_COMPUTE,b->compute_restore->handle,0,static_cast<uint32_t>(compute.sets.size()),compute.sets.data(),0,nullptr);
         if(r.mtoon_frame&&!r.mtoon_frame->initialize(command))throw std::runtime_error("Native MToon view initialization unavailable");
         impl->each_bundle(b,[](Bundle& subject){subject.recorded=true;});
-    }catch(const std::exception& e){scope_unsupported(command);try{impl->report(e.what());}catch(...){}}catch(...){scope_unsupported(command);}
+    }catch(const std::exception& e){scope_unsupported(command);try{std::lock_guard<std::mutex> lock(impl->mutex);impl->report(e.what());}catch(...){}}catch(...){scope_unsupported(command);}
 }
 void NativeBackend::draw(VkCommandBuffer command,VkBuffer buffer,VkDeviceSize offset,VkBuffer counts,VkDeviceSize count_offset,uint32_t maximum,uint32_t stride)noexcept {
     try{std::lock_guard<std::mutex> lock(impl->mutex);auto found=impl->commands.find(command);if(found==impl->commands.end())return;auto& r=found->second;if(!r.pass_active||!r.pass.supported)return;
@@ -2310,7 +2423,7 @@ void NativeBackend::dispatch(VkCommandBuffer command,bool capture_owner,std::uin
             else r.mtoon_profile_family=observed_family;
         }
         if(debug_report_sources_pending())try{const auto bound=impl->metadata.observed_bound(command,VK_PIPELINE_BIND_POINT_COMPUTE);
-            if(bound.valid&&native_volume_producer(bound.pipeline.compute_bytes,bound.pipeline.compute_digest).stage==NativeVolumeProducer::populate){
+            if(bound.valid&&bound.pipeline.volume_producer.stage==NativeVolumeProducer::populate){
                 const auto sampled=impl->metadata.observed_sampled_image_binding(bound,2,3);const auto storage=impl->metadata.observed_storage_image_binding(bound,2,3);
                 if(sampled||storage){const auto& view=sampled?sampled.view:storage.view;debug_report_observe_lighting({view.extent.width,view.extent.height,view.extent.depth});}}
         }catch(...){} // Diagnostic observations cannot change the native permit.
@@ -2397,8 +2510,14 @@ void NativeBackend::uncovered_draw(VkCommandBuffer command,const char* command_n
 void NativeBackend::before_native_draw(VkCommandBuffer command)noexcept {
     try{std::lock_guard<std::mutex> lock(impl->mutex);
         bool observe_scene=debug_report_sources_pending();
+#ifdef EVRM_DEV_HELPER
+        observe_scene=observe_scene||dev_helper_enabled();
+#endif
         if(observe_scene)try{const auto bound=impl->metadata.observed_bound(command,VK_PIPELINE_BIND_POINT_GRAPHICS);const auto family=bound.valid?classify_debug_report_scene(body_identity(bound.pipeline)):DebugReportSceneFamily::Unknown;
             if(debug_report_sources_pending())debug_report_observe_scene(family);
+#ifdef EVRM_DEV_HELPER
+            dev_helper_record_family(command,unsigned(family));
+#endif
         }catch(...){}
         if(!impl->replacement)return;
         const auto found=impl->commands.find(command);if(found==impl->commands.end())return;auto& r=found->second;

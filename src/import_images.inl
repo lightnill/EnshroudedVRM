@@ -2,33 +2,14 @@
 // unused maps with white placeholders; explicit caller budgets remain optional.
 struct ImageBudget {
     const ImportLimits&limits;std::size_t used=0;std::vector<bool> needed;
-    ImageBudget(const ImportLimits&l,const Json&doc):limits(l),needed(doc.value("images",Json::array()).size()){
-        std::size_t surface_index=0;
-        for(const auto&material:doc.value("materials",Json::array())){
-            const auto surface=parse_surface(doc,surface_index);
-            const auto mtoon=parse_mtoon(doc,surface_index++);
-            if(surface)for(const auto* binding:{&surface->normal,&surface->matcap,&surface->rim})if(binding->texture>=0){
-                const auto image=number(doc.at("textures").at(std::size_t(binding->texture)).at("source"));
-                require(image<needed.size(),"Invalid needed surface image reference");needed[image]=true;
-            }
-            if(mtoon)for(const auto& binding:mtoon->textures)if(binding.texture>=0){
-                const auto image=number(doc.at("textures").at(std::size_t(binding.texture)).at("source"));
-                require(image<needed.size(),"Invalid needed MToon image reference");needed[image]=true;
-            }
-            if(!material.contains("pbrMetallicRoughness"))continue;
-            const auto&pbr=material.at("pbrMetallicRoughness");if(!pbr.contains("baseColorTexture"))continue;
-            const auto texture=number(pbr.at("baseColorTexture").at("index"));
-            const auto image=number(doc.at("textures").at(texture).at("source"));
-            require(image<needed.size(),"Invalid needed image reference");needed[image]=true;
-        }
-    }
+    ImageBudget(const ImportLimits& l,std::size_t count):limits(l),needed(count){}
 };
 bool load_image(tinygltf::Image*image,int index,std::string*error,std::string*warning,
                 int request_width,int request_height,const unsigned char*bytes,int size,void*data){
     auto&budget=*static_cast<ImageBudget*>(data);int width=0,height=0,channels=0;
     if(index<0||static_cast<std::size_t>(index)>=budget.needed.size()||
-       !stbi_info_from_memory(bytes,size,&width,&height,&channels)||width<=0||height<=0||
-       width>budget.limits.image_dimension||height>budget.limits.image_dimension){
+       (budget.needed[static_cast<std::size_t>(index)] && (!stbi_info_from_memory(bytes,size,&width,&height,&channels)||width<=0||height<=0||
+       width>budget.limits.image_dimension||height>budget.limits.image_dimension))){
         *error+="Invalid or unsupported image dimensions/bit depth";return false;
     }
     const bool needed=budget.needed[static_cast<std::size_t>(index)];

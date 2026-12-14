@@ -3,7 +3,6 @@
 namespace vrm {
 inline constexpr std::uint64_t max_mouth_bytes=64ull*1024*1024;
 MouthWeights mouth_expression_weights(const MouthData&,MouthWeights,float strength)noexcept;
-bool apply_mouth_delta(Vertex&,const MouthDeltaRecord&,const MouthWeights&)noexcept;
 struct MouthPositionInterval {std::array<double,3> low{},high{};bool valid=false;};
 MouthPositionInterval mouth_position_interval(const Vertex&,const MouthDeltaRecord*)noexcept;
 struct MouthStorageLayout {

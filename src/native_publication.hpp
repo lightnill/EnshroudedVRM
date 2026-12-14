@@ -1,4 +1,5 @@
 #pragma once
+#include "runtime_log.hpp"
 #include "native_avatar_pose.hpp"
 #include "native_avatar_basis.hpp"
 #include "native_pose_freshness.hpp"
@@ -20,6 +21,9 @@ struct NativeSecondaryContactBaseline {
     std::array<ToolHandCorrection,2> hands;
 };
 struct NativeAvatarPublication {
+#ifdef EVRM_DEV_HELPER
+    std::shared_ptr<DevPoseStamp> dev_shadow;
+#endif
     NativePreviewStamp preview_subject;
     std::shared_ptr<const NativePoseOwner> pose_owner;
     std::shared_ptr<const AvatarAppearance> appearance;
@@ -48,8 +52,15 @@ struct NativeAvatarPublication {
     // children are leaves; native allocations remain additional_views only.
     std::vector<std::shared_ptr<const NativeAvatarPublication>> additional_subjects;
 };
+inline bool native_player_limit_exceeded(std::size_t count,std::size_t capacity=16)noexcept {
+    if(count<=capacity)return false;
+    static std::atomic_flag logged=ATOMIC_FLAG_INIT;
+    if(!logged.test_and_set(std::memory_order_relaxed))
+        log_event_lazy([&]{return "native-player.capacity count="+std::to_string(count)+" capacity="+std::to_string(capacity);});
+    return true;
+}
 inline bool native_publication_subjects_valid(const std::shared_ptr<const NativeAvatarPublication>& view)noexcept {
-    if(!view||view->additional_subjects.size()>15)return false;
+    if(!view||native_player_limit_exceeded(view->additional_subjects.size(),15))return false;
     std::array<const NativeAvatarPublication*,16> subjects{};subjects[0]=view.get();
     for(std::size_t i=0;i<view->additional_subjects.size();++i){const auto& child=view->additional_subjects[i];
         if(!child||!child->additional_subjects.empty()||!child->additional_views.empty())return false;
@@ -145,29 +156,6 @@ template<class Keep> inline std::shared_ptr<const NativeAvatarPublication> retai
     }
     return result;
 }
-inline std::shared_ptr<const NativeAvatarPublication> native_publication_appearance(
-    const std::shared_ptr<const NativeAvatarPublication>& root,const std::shared_ptr<const AvatarAppearance>& appearance){
-    if(!root||!native_publication_view(root,root->source_instances))return {};
-    const auto asset=root->asset;
-    const auto unchanged=[&](const std::shared_ptr<const NativeAvatarPublication>& view){
-        if(view->asset==asset&&view->appearance!=appearance)return false;
-        for(const auto& subject:view->additional_subjects)if(subject->asset==asset&&subject->appearance!=appearance)return false;
-        return true;
-    };
-    bool same=unchanged(root);for(const auto& view:root->additional_views)same=same&&unchanged(view);
-    if(same)return root;
-    const auto revise=[&](const std::shared_ptr<const NativeAvatarPublication>& view){
-        auto next=std::make_shared<NativeAvatarPublication>(*view);next->additional_subjects.clear();
-        if(next->asset==asset)next->appearance=appearance;
-        for(const auto& subject:view->additional_subjects){auto child=std::make_shared<NativeAvatarPublication>(*subject);
-            if(child->asset==asset)child->appearance=appearance;
-            next->additional_subjects.push_back(std::move(child));}
-        return next;
-    };
-    auto next=revise(root);next->additional_views.clear();
-    for(const auto& view:root->additional_views)next->additional_views.push_back(revise(view));
-    return next;
-}
 inline std::shared_ptr<const NativeAvatarPublication> hold_native_publication(
     const std::shared_ptr<const NativeAvatarPublication>& previous,std::uint64_t epoch,
     std::uint64_t now,std::uint64_t serial) {
@@ -200,9 +188,9 @@ template<class Hold> inline std::shared_ptr<NativeAvatarPublication> retain_nati
     }
     return result;
 }
-template<class BuildBaseline> inline std::shared_ptr<const NativeAvatarPublication> hold_native_contact_publication(
+inline std::shared_ptr<const NativeAvatarPublication> hold_native_contact_publication(
     const std::shared_ptr<const NativeAvatarPublication>&previous,std::uint64_t epoch,
-    std::uint64_t now,std::uint64_t serial,SecondaryHandContactMode mode,std::uint64_t owner,BuildBaseline&&build) {
+    std::uint64_t now,std::uint64_t serial,SecondaryHandContactMode mode,std::uint64_t owner) {
     auto held=hold_native_publication(previous,epoch,now,serial);
     if(!held||!held->secondary_baseline||(held->secondary_mode==mode&&held->secondary_owner==owner))return held;
     // Rare release/owner transition while a sample is pending: restore the
@@ -211,15 +199,10 @@ template<class BuildBaseline> inline std::shared_ptr<const NativeAvatarPublicati
     try {
         if(!held->asset||!held->secondary_baseline->pose)return held;
         auto restored=std::make_shared<NativeAvatarPublication>(*held);
-        if(held->skinning){
-            auto skinning=std::make_shared<NativeSkinPose>(make_native_skin_pose(held->skinning->asset,held->secondary_baseline->pose));
-            if(!*skinning)return held;
-            restored->geometry=skinning->asset->layout;restored->skinning=std::move(skinning);
-        }else{
-            auto geometry=build(*held->asset,held->secondary_baseline->pose);
-            if(!geometry||!*geometry)return held;
-            restored->geometry=std::move(geometry);
-        }
+        if(!held->skinning)return held;
+        auto skinning=std::make_shared<NativeSkinPose>(make_native_skin_pose(held->skinning->asset,held->secondary_baseline->pose));
+        if(!*skinning)return held;
+        restored->geometry=skinning->asset->layout;restored->skinning=std::move(skinning);
         restored->tool_hands=held->secondary_baseline->hands;
         restored->secondary_baseline.reset();restored->secondary_mode=SecondaryHandContactMode::None;restored->secondary_owner=0;
         return restored;

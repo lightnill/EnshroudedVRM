@@ -6,7 +6,7 @@ Other players default to no replacement. Choices are saved per account on this
 PC, including an explicit None choice and the model remembered while disabled.
 Session labels may change; a saved assignment follows the account, not the label.
 There is no transfer of models or assignments to another client.
-The included sample avatar by Lightnill is an optional starting model.
+The included vroid-sample.vrm by Lightnill is an optional starting model.
 No model replacement: use the original game character while retaining your
 selected VRM and its shader settings. Model/appearance controls are greyed out
 until replacement is enabled again. This choice saves automatically.

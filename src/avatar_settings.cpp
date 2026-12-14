@@ -6,7 +6,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include <windows.h>
+#include "runtime_file_path.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -34,22 +34,6 @@ AvatarProfile& profile(AvatarPreferences& prefs,const std::string& fingerprint){
     prefs.profiles.push_back({fingerprint,AvatarShaderPreset::MToon,{}});return prefs.profiles.back();
 }
 struct File {HANDLE value=INVALID_HANDLE_VALUE;~File(){if(value!=INVALID_HANDLE_VALUE)CloseHandle(value);}};
-bool local_file(const std::filesystem::path& path,std::filesystem::path& resolved,bool& missing){
-    missing=false;std::array<wchar_t,32768> full{};const auto count=GetFullPathNameW(path.c_str(),DWORD(full.size()),full.data(),nullptr);
-    if(count<4||count>=full.size()||full[0]=='\\'||full[1]!=':')return false;
-    const wchar_t drive[]={full[0],L':',L'\\',0};const auto type=GetDriveTypeW(drive);
-    if(type==DRIVE_REMOTE||type==DRIVE_UNKNOWN||type==DRIVE_NO_ROOT_DIR)return false;
-    const std::wstring value(full.data(),count);
-    for(std::size_t n=3;n<=value.size();++n){if(n!=value.size()&&value[n]!=L'\\'&&value[n]!=L'/')continue;
-        const auto attributes=GetFileAttributesW(value.substr(0,n).c_str());
-        if(attributes==INVALID_FILE_ATTRIBUTES){const auto error=GetLastError();
-            if(n==value.size()&&(error==ERROR_FILE_NOT_FOUND||error==ERROR_PATH_NOT_FOUND)){missing=true;break;}return false;}
-        if(attributes&FILE_ATTRIBUTE_REPARSE_POINT)return false;
-        if(n!=value.size()&&!(attributes&FILE_ATTRIBUTE_DIRECTORY))return false;
-        if(n==value.size()&&(attributes&FILE_ATTRIBUTE_DIRECTORY))return false;
-    }
-    resolved=value;return true;
-}
 bool shallow(const std::vector<char>& bytes){
     unsigned depth=0;bool in_string=false,escape=false;
     for(char c:bytes){if(in_string){if(escape)escape=false;else if(c=='\\')escape=true;else if(c=='"')in_string=false;}
@@ -80,7 +64,8 @@ bool valid_avatar_fingerprint(const std::string& value)noexcept {
 }
 bool valid_avatar_path(const std::string& value,bool allow_empty)noexcept {
     if(value.empty())return allow_empty;
-    return text(value,4096)&&value.size()>=4&&((value[0]>='a'&&value[0]<='z')||(value[0]>='A'&&value[0]<='Z'))&&value[1]==':'&&(value[2]=='\\'||value[2]=='/');
+    if(!text(value,4096)||value.size()<4)return false;
+    try{return detail::runtime_path_form(std::filesystem::u8path(value));}catch(...){return false;}
 }
 bool valid_avatar_preferences(const AvatarPreferences& prefs)noexcept {try{
     if(!valid_avatar_path(prefs.selected_path,true))return false;
@@ -139,7 +124,9 @@ AvatarAppearance resolve_avatar_appearance(const AvatarPreferences& prefs,const 
 }
 static AvatarSettingsStatus read_avatar_document(const std::filesystem::path& path,nlohmann::json& json)noexcept {
     AvatarSettingsLoad result;try{
-        std::filesystem::path resolved;bool missing=false;if(!local_file(path,resolved,missing))return result.status;
+        detail::RuntimeDirectory parent(detail::runtime_settings_parent(path));
+        const auto resolved=parent.path()/path.filename();
+        bool missing=false;if(!detail::runtime_file_status(resolved,missing))return result.status;
         if(missing){result.status=AvatarSettingsStatus::Missing;return result.status;}
         File file;file.value=CreateFileW(resolved.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
         FILE_ATTRIBUTE_TAG_INFO attributes{};LARGE_INTEGER length{};
@@ -194,8 +181,7 @@ AvatarSettingsLoad read_avatar_preferences(const std::filesystem::path& path)noe
         result.preferences=std::move(prefs);result.status=AvatarSettingsStatus::Loaded;return result;
     }catch(...){return result;}
 }
-static bool rename_avatar_preferences(const std::filesystem::path& temporary,const std::filesystem::path& path,
-    std::filesystem::path& resolved,bool replace){
+static bool rename_avatar_preferences(const std::filesystem::path& temporary,const std::filesystem::path& resolved,bool replace){
     const auto flags=(replace?MOVEFILE_REPLACE_EXISTING:0)|MOVEFILE_WRITE_THROUGH;
     if(MoveFileExW(temporary.c_str(),resolved.c_str(),flags))return true;
     const auto error=GetLastError();
@@ -204,7 +190,7 @@ static bool rename_avatar_preferences(const std::filesystem::path& temporary,con
     // closed, flushed owned temporary and bound this final operation to eight
     // attempts. Permanent failures remain reported without a dirty-worker loop.
     const auto retryable_target=[&]{
-        bool missing=false;if(!local_file(path,resolved,missing)||missing)return false;
+        bool missing=false;if(!detail::runtime_file_status(resolved,missing)||missing)return false;
         const auto attributes=GetFileAttributesW(resolved.c_str());
         return attributes!=INVALID_FILE_ATTRIBUTES&&
             !(attributes&(FILE_ATTRIBUTE_READONLY|FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT));
@@ -218,10 +204,37 @@ static bool rename_avatar_preferences(const std::filesystem::path& temporary,con
     }
     return false;
 }
-static bool commit_avatar_document(const std::filesystem::path& path,const nlohmann::json& json,bool replace)noexcept {
+// Paths run newest first. remember() puts the newest profile last.
+static std::string avatar_document_bytes(nlohmann::json& json){
+    auto bytes=json.dump(2)+'\n';
+    if(bytes.size()<=max_file)return bytes;
+    bytes=json.dump()+'\n';
+    if(bytes.size()<=max_file)return bytes;
+    auto& paths=json.at(json.contains("paths")?"paths":"recentModels");
+    auto profiles=json.find("profiles");
+    std::size_t remaining=bytes.size(),keep_paths=paths.size(),drop_profiles=0;
+    const auto profile_count=profiles==json.end()?0:profiles->size();
+    while(remaining>max_file){
+        const auto keep_profiles=profile_count-drop_profiles;
+        // The lists have no common timestamp. Trim the older end of the longer list.
+        if(keep_paths>keep_profiles){
+            remaining-=paths[keep_paths-1].dump().size()+(keep_paths>1);
+            --keep_paths;
+        }else if(keep_profiles){
+            remaining-=(*profiles)[drop_profiles].dump().size()+(keep_profiles>1);
+            ++drop_profiles;
+        }else break;
+    }
+    paths.erase(paths.begin()+keep_paths,paths.end());
+    if(drop_profiles)profiles->erase(profiles->begin(),profiles->begin()+drop_profiles);
+    return json.dump()+'\n';
+}
+static bool commit_avatar_document(const std::filesystem::path& path,nlohmann::json json,bool replace)noexcept {
     std::filesystem::path temporary;bool own=false;try{
-        std::filesystem::path resolved;bool missing=false;if(!local_file(path,resolved,missing))return false;
-        const auto bytes=json.dump(2)+'\n';if(bytes.size()>max_file)return false;
+        detail::RuntimeDirectory parent(detail::runtime_settings_parent(path));
+        const auto resolved=parent.path()/path.filename();
+        bool missing=false;if(!detail::runtime_file_status(resolved,missing))return false;
+        const auto bytes=avatar_document_bytes(json);if(bytes.size()>max_file)return false;
         static std::atomic<unsigned> sequence{0};File file;
         for(unsigned n=0;n<8;++n){temporary=resolved;temporary+=L".tmp-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(sequence.fetch_add(1));
             file.value=CreateFileW(temporary.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
@@ -229,7 +242,7 @@ static bool commit_avatar_document(const std::filesystem::path& path,const nlohm
         if(!own)return false;
         DWORD written=0;const bool complete=WriteFile(file.value,bytes.data(),DWORD(bytes.size()),&written,nullptr)&&written==bytes.size()&&FlushFileBuffers(file.value);
         CloseHandle(file.value);file.value=INVALID_HANDLE_VALUE;
-        if(!complete||!local_file(path,resolved,missing)||!rename_avatar_preferences(temporary,path,resolved,replace)){
+        if(!complete||!detail::runtime_file_status(resolved,missing)||!rename_avatar_preferences(temporary,resolved,replace)){
             DeleteFileW(temporary.c_str());return false;}
         return true;
     }catch(...){if(own)DeleteFileW(temporary.c_str());return false;}
@@ -243,8 +256,8 @@ static bool commit_avatar_preferences(const std::filesystem::path& path,const Av
             nlohmann::json colors=nlohmann::json::array();
             for(const auto& color:item.outline_colors)colors.push_back({{"materialIndex",color.index},{"materialName",color.name},{"color",color.color==AvatarOutlineColor::Model?"model":"black"}});
             profiles.push_back({{"fingerprint",item.fingerprint},{"preset",preset_name(item.whole)},{"overrides",std::move(overrides)},{"outlineColors",std::move(colors)}});}
-        const nlohmann::json json={{"schemaVersion",3},{"replacementEnabled",prefs.replacement_enabled},{"selectedModel",prefs.selected_path},{"recentModels",prefs.recent},{"profiles",std::move(profiles)}};
-        return commit_avatar_document(path,json,replace);
+        nlohmann::json json={{"schemaVersion",3},{"replacementEnabled",prefs.replacement_enabled},{"selectedModel",prefs.selected_path},{"recentModels",prefs.recent},{"profiles",std::move(profiles)}};
+        return commit_avatar_document(path,std::move(json),replace);
     }catch(...){return false;}
 }
 AvatarDropdownLoad read_avatar_dropdown(const std::filesystem::path& path)noexcept {

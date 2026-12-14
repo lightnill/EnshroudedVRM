@@ -169,18 +169,20 @@ struct AvatarService::Impl {
     }
     std::shared_ptr<const std::vector<AvatarChoice>> catalogue(const std::vector<std::shared_ptr<const PreparedAvatar>>& models,const AvatarPreferences& preferences,const AvatarDropdownPreferences& remembered){
         auto result=std::make_shared<std::vector<AvatarChoice>>();
+        const auto path_less=[](const std::wstring& left,const std::wstring& right){
+            return CompareStringOrdinal(left.data(),int(left.size()),right.data(),int(right.size()),TRUE)==CSTR_LESS_THAN;
+        };
+        std::set<std::wstring,decltype(path_less)> seen(path_less);
         const auto add=[&](const std::string& path,const std::string& name,bool active){
-            if(result->size()>=64)return;
             std::string normalized;if(active)normalized=path;else if(!normalize_avatar_path(path,normalized))return;
-            if(std::any_of(result->begin(),result->end(),[&](const auto& item){return same_path(item.path,normalized);}))return;
+            if(!seen.insert(std::filesystem::u8path(normalized).lexically_normal().wstring()).second)return;
             result->push_back({normalized,name.empty()?std::filesystem::u8path(normalized).filename().u8string():name});
         };
         if(remembered.remembered_only){for(const auto& path:remembered.paths)add(path,{},false);return result;}
         for(const auto& model:models)if(model)add(model->path,model->name,true);
         for(const auto& path:preferences.recent)add(path,{},false);
-        std::error_code ignored;unsigned visited=0;
-        if(!options.catalogue_directory.empty())for(std::filesystem::directory_iterator it(options.catalogue_directory,ignored),end;!ignored&&it!=end&&visited++<1024;it.increment(ignored)){
-            if(result->size()>=64)break;
+        std::error_code ignored;
+        if(!options.catalogue_directory.empty())for(std::filesystem::directory_iterator it(options.catalogue_directory,ignored),end;!ignored&&it!=end;it.increment(ignored)){
             add(it->path().u8string(),{},false);
         }
         return result;

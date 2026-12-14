@@ -3,6 +3,7 @@
 #define VK_NO_PROTOTYPES
 #endif
 #include <vulkan/vulkan.h>
+#include "native_table_usage.hpp"
 #include <atomic>
 #include <array>
 #include <cstdint>
@@ -131,6 +132,7 @@ public:
     static constexpr std::size_t image_record_cap=65536;
     static constexpr VkDeviceSize size_cap=VkDeviceSize(1)<<40;
     NativeImageMemory(const VkPhysicalDeviceMemoryProperties&,VkDeviceSize buffer_image_granularity)noexcept;
+    void log_table_peaks()const noexcept;
     void memory_created(VkDeviceMemory,const VkMemoryAllocateInfo&)noexcept;
     void memory_destroyed(VkDeviceMemory)noexcept;
     void image_created(VkImage,const VkImageCreateInfo&)noexcept;
@@ -209,6 +211,9 @@ private:
     bool scoped_buffer_token(VkBuffer,VkDeviceSize,VkDeviceSize,NativeScopedBufferBinding&)const noexcept;
     bool allocation_token(VkImage,NativeImageAllocationBinding&)const noexcept;
     void disable_at(NativeImageDisableReason)const noexcept;
+    NativeTableUsage memories_usage_{"image-memory.allocations",record_cap};
+    NativeTableUsage images_usage_{"image-memory.images",image_record_cap};
+    NativeTableUsage buffers_usage_{"image-memory.buffers",record_cap};
     mutable std::mutex mutex_;
     mutable std::atomic<bool> disabled_{false};
     mutable std::atomic<NativeImageDisableReason> disable_reason_{NativeImageDisableReason::none};

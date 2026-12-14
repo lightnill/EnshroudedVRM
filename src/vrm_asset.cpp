@@ -22,7 +22,6 @@
 #elif defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
-#include <fstream>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -68,6 +67,22 @@ std::size_t number(const Json& value) {
 std::size_t field(const Json& object, const char* name, std::size_t default_value = 0) {
     return object.contains(name) ? number(object.at(name)) : default_value;
 }
+void warn_once(Avatar& avatar,const std::string& message) {
+    if (std::find(avatar.warnings.begin(),avatar.warnings.end(),message)==avatar.warnings.end())
+        avatar.warnings.push_back(message);
+}
+void check_minor_version(const Json& raw,char major,const char* label,Avatar& avatar) {
+    const auto& version=raw.get_ref<const std::string&>();
+    require(version.size()>=3 && version[0]==major && version[1]=='.' &&
+            std::all_of(version.begin()+2,version.end(),[](char c){return c>='0' && c<='9';}),
+            std::string("Unsupported ")+label+" version");
+    if(version!=std::string(1,major)+".0"){
+        constexpr std::size_t display_limit=32;
+        auto display=version.substr(0,display_limit);
+        if(version.size()>display_limit)display+="...";
+        avatar.warnings.push_back(std::string("Reading ")+label+" "+display+" using "+major+".0 support.");
+    }
+}
 #include "import_uv.inl"
 #include "import_material_numbers.inl"
 #include "import_surface.inl"
@@ -111,7 +126,7 @@ std::size_t element_size(const std::string& type, int component) {
 
 // Preflight before decoding textures or allocating vertex arrays. The input is
 // a self-contained GLB, so no filesystem callbacks or external URIs are needed.
-Json preflight(const Bytes& bytes, const ImportLimits& limits) {
+Json preflight(const Bytes& bytes, const ImportLimits& limits, Avatar& avatar) {
     require(bytes.size() <= limits.file_bytes && bytes.size() <= static_cast<std::size_t>(std::numeric_limits<int>::max()),
             "VRM file exceeds size limit");
     require(bytes.size() >= 28 && word(bytes, 0) == 0x46546c67 && word(bytes, 4) == 2,
@@ -123,38 +138,47 @@ Json preflight(const Bytes& bytes, const ImportLimits& limits) {
     const std::size_t binary_header = 20 + json_size;
     const std::size_t binary_size = word(bytes, binary_header);
     require(word(bytes, binary_header + 4) == 0x004e4942 && binary_size % 4 == 0 &&
-            binary_size == bytes.size() - binary_header - 8, "Invalid GLB binary chunk length");
+            binary_size <= bytes.size() - binary_header - 8, "Invalid GLB binary chunk length");
+    for (auto cursor=binary_header+8+binary_size;cursor<bytes.size();) {
+        require(bytes.size()-cursor>=8,"Truncated GLB chunk header");
+        const auto length=word(bytes,cursor),type=word(bytes,cursor+4);
+        require(length%4==0 && length<=bytes.size()-cursor-8,"Invalid trailing GLB chunk length");
+        require(type!=0x4e4f534a && type!=0x004e4942,"Duplicate GLB JSON or BIN chunk");
+        cursor+=8+std::size_t(length);
+    }
     require(json_size <= limits.json_bytes, "GLB JSON chunk exceeds size limit");
     std::size_t json_events = 0;
     auto doc = Json::parse(bytes.begin() + 20, bytes.begin() + 20 + json_size,
         [&json_events](int depth, Json::parse_event_t, Json&) {
             require(depth <= 64 && ++json_events <= 500000, "JSON complexity exceeds limit"); return true;
         });
-    require(doc.at("asset").at("version") == "2.0", "Unsupported glTF asset version");
+    check_minor_version(doc.at("asset").at("version"), '2', "glTF", avatar);
     require(doc.at("buffers").size() == 1, "Expected one embedded GLB buffer");
     const auto& buffer = doc.at("buffers").at(0);
     require(!buffer.contains("uri"), "Buffer URI is unsupported; use an embedded VRM");
     const auto declared_size = field(buffer, "byteLength");
     require(declared_size <= binary_size && binary_size - declared_size <= 3, "GLB buffer length mismatch");
     const std::map<std::string, std::size_t> object_limits = {
-        {"nodes", limits.nodes}, {"skins", 512}, {"meshes", 1024}, {"materials", 1024},
-        {"images", 256}, {"textures", 1024}, {"accessors", 32768}, {"bufferViews", 32768},
-        {"samplers", 1024}, {"scenes", 256}, {"animations", 128}, {"cameras", 128}
+        {"nodes", limits.nodes}, {"skins", 512}, {"meshes", 1024},
+        {"accessors", 32768}, {"bufferViews", 32768},
+        {"samplers", 1024}, {"scenes", 256}
     };
     for (const auto& entry : object_limits) if (doc.contains(entry.first)) {
         require(doc.at(entry.first).is_array() && doc.at(entry.first).size() <= entry.second,
                 entry.first + " exceed object limit");
     }
+    // Only these tables permit unreferenced trailing records. Keep the original
+    // addressable slot limits and source indices; references beyond them still fail.
+    for(const auto& entry:std::map<std::string,std::size_t>{{"materials",1024},{"textures",1024},{"images",256}}){
+        if(!doc.contains(entry.first))continue;
+        auto& table=doc.at(entry.first);
+        require(table.is_array(),entry.first+" must be an array");
+        if(table.size()>entry.second)table.erase(table.begin()+static_cast<std::ptrdiff_t>(entry.second),table.end());
+    }
     for (const auto& ext : doc.value("extensionsRequired", Json::array())) {
         const auto name = ext.get<std::string>();
-        require(name == "VRMC_vrm" || name == "VRM" || name == "KHR_materials_unlit" || name == "VRMC_node_constraint" || name == "VRMC_springBone" || name == "KHR_texture_transform",
+        require(name == "VRMC_vrm" || name == "VRMC_materials_mtoon" || name == "VRM" || name == "KHR_materials_unlit" || name == "VRMC_node_constraint" || name == "VRMC_springBone" || name == "KHR_texture_transform",
                 "Unsupported required extension: " + name);
-    }
-    for (const auto& image : doc.value("images", Json::array())) {
-        require(!image.contains("uri"), "Image URI is unsupported; use embedded PNG/JPEG");
-        require(image.contains("bufferView"), "Image requires a bufferView");
-        const auto mime = image.value("mimeType", std::string{});
-        require(mime == "image/png" || mime == "image/jpeg", "Unsupported image MIME type");
     }
     const auto& views = doc.at("bufferViews");
     for (const auto& view : views) {
@@ -166,8 +190,6 @@ Json preflight(const Bytes& bytes, const ImportLimits& limits) {
             require(stride >= 4 && stride <= 252 && stride % 4 == 0, "Invalid bufferView stride");
         }
     }
-    for (const auto& image : doc.value("images", Json::array()))
-        require(field(image, "bufferView") < views.size(), "Invalid image bufferView");
     for (const auto& a : doc.at("accessors")) {
         const auto raw_component = field(a, "componentType");
         require(raw_component <= 5126, "Unsupported accessor component type");
@@ -235,35 +257,6 @@ Json preflight(const Bytes& bytes, const ImportLimits& limits) {
     optional_reference(doc, "scene", "scenes", "default scene");
     for (const auto& scene : doc.at("scenes"))
         for (const auto& node : scene.at("nodes")) reference(node, "nodes", "scene node");
-    for (const auto& texture : doc.value("textures", Json::array())) {
-        reference(texture.at("source"), "images", "texture image");
-        optional_reference(texture, "sampler", "samplers", "texture sampler");
-    }
-    std::size_t surface_index=0;
-    for (const auto& material : doc.value("materials", Json::array())) {
-        (void)material_base_color(doc,surface_index);
-        (void)parse_surface(doc,surface_index);
-        (void)parse_mtoon(doc,surface_index++);
-        if (material.contains("pbrMetallicRoughness") && material.at("pbrMetallicRoughness").contains("baseColorTexture")) {
-            const auto& texture = material.at("pbrMetallicRoughness").at("baseColorTexture");
-            reference(texture.at("index"), "textures", "base texture");
-            validate_base_texture_uv(texture);
-        }
-    }
-    for (const auto& sampler : doc.value("samplers", Json::array())) {
-        for (const char* name : {"wrapS", "wrapT"}) if (sampler.contains(name)) {
-            const auto wrap = field(sampler, name);
-            require(wrap == 33071 || wrap == 33648 || wrap == 10497, "Invalid sampler wrap mode");
-        }
-        if (sampler.contains("magFilter")) {
-            const auto filter = field(sampler, "magFilter");
-            require(filter == 9728 || filter == 9729, "Invalid sampler magnification filter");
-        }
-        if (sampler.contains("minFilter")) {
-            const auto filter = field(sampler, "minFilter");
-            require(filter == 9728 || filter == 9729 || (filter >= 9984 && filter <= 9987), "Invalid sampler minification filter");
-        }
-    }
     std::size_t primitive_count = 0, vertex_count = 0, index_count = 0;
     for (const auto& mesh : doc.at("meshes")) {
         require(mesh.contains("primitives") && mesh.at("primitives").is_array() && !mesh.at("primitives").empty(),
@@ -272,6 +265,13 @@ Json preflight(const Bytes& bytes, const ImportLimits& limits) {
         require(primitives.size() <= limits.primitives - primitive_count, "Mesh primitive count exceeds limit");
         primitive_count += primitives.size();
         for (const auto& primitive : primitives) {
+            if (primitive.contains("extensions")) {
+                const auto& extensions=primitive.at("extensions");
+                require(extensions.is_object(),"Invalid primitive extensions");
+                require(!extensions.contains("KHR_draco_mesh_compression") && !extensions.contains("EXT_meshopt_compression"),
+                        "Compressed mesh primitives are not implemented");
+                if(!extensions.empty())warn_once(avatar,"Ignored optional mesh primitive extensions; using base geometry.");
+            }
             require(field(primitive, "mode", 4) == 4, "Unsupported primitive mode; triangle meshes only");
             require(primitive.contains("attributes") && primitive.at("attributes").is_object() &&
                     primitive.at("attributes").contains("POSITION"), "Missing primitive attributes/POSITION");
@@ -404,11 +404,14 @@ void build_humanoid(const Json& doc, Avatar& avatar) {
     require(v1 != v0, "Expected exactly one VRM humanoid extension");
     avatar.version = v1 ? VrmVersion::V1 : VrmVersion::V0;
     const auto& extension = extensions.at(v1 ? "VRMC_vrm" : "VRM");
-    require(v1 ? extension.at("specVersion") == "1.0" : extension.value("specVersion", "0.0") == "0.0",
+    if(v1)check_minor_version(extension.at("specVersion"), '1', "VRM", avatar);
+    else require(extension.value("specVersion", "0.0") == "0.0",
             "Unsupported VRM specVersion");
     const auto& meta = extension.at("meta");
     avatar.title = meta.value(v1 ? "name" : "title", std::string{});
-    avatar.license = meta.value(v1 ? "licenseUrl" : "licenseName", std::string{});
+    // Keep the importer's original type error for malformed optional metadata.
+    const auto license=meta.find(v1 ? "licenseUrl" : "licenseName");
+    if(license!=meta.end() && !license->is_string())(void)license->get<std::string>();
     if (v1) avatar.authors = meta.value("authors", std::vector<std::string>{});
     else avatar.authors.push_back(meta.value("author", std::string{}));
     const auto& bones = extension.at("humanoid").at("humanBones");
@@ -475,7 +478,11 @@ void build_constraints(const Json& doc, Avatar& avatar) {
             avatar.constraints.push_back(out);
         }
         detail::node_constraint_order(avatar);
-    } catch (const std::exception& e) { fail(std::string("Invalid node constraint: ")+e.what()); }
+    } catch (const std::bad_alloc&) { throw; }
+    catch (const std::exception& e) {
+        avatar.constraints.clear();
+        avatar.warnings.push_back(std::string("Node constraints disabled: ")+e.what());
+    }
 }
 #include "spring_import.inl"
 
@@ -500,44 +507,134 @@ void build_skins(const tinygltf::Model& model, Avatar& avatar, const ImportLimit
         avatar.skins.push_back(std::move(skin));
     }
 }
-void build_materials(tinygltf::Model& model, const Json& doc, Avatar& avatar) {
-    for (auto& source : model.images) {
-        require(source.bits == 8 && source.component == 4 && source.image.size() ==
-                static_cast<std::size_t>(source.width) * source.height * 4, "Expected RGBA8 image");
-        avatar.images.push_back({source.width, source.height, std::move(source.image)});
-    }
-    for (const auto& source : model.textures) {
-        indexed(avatar.images, source.source, "texture image");
-        Texture texture; texture.image = source.source;
-        if (source.sampler != -1) {
-            const auto& sampler = indexed(model.samplers, source.sampler, "texture sampler");
-            texture.wrap_s = sampler.wrapS; texture.wrap_t = sampler.wrapT;
-            texture.min_filter = sampler.minFilter == -1 ? 9987 : sampler.minFilter;
-            texture.mag_filter = sampler.magFilter == -1 ? 9729 : sampler.magFilter;
+// Use the pinned TinyGLTF section readers on the bounded preflight document.
+// Its whole-file loader also parses every animation, camera and external image URI.
+void decode_geometry(const Json& doc,const Bytes& bytes,tinygltf::Model& model,Avatar& avatar) {
+    const auto start=28+std::size_t(word(bytes,12));
+    const auto size=field(doc.at("buffers").at(0),"byteLength");
+    model.buffers.emplace_back().data.assign(bytes.data()+start,bytes.data()+start+size);
+    std::string error,warning;
+    auto section=[&](const char* key,auto& output,auto parse) {
+        for(const auto& entry:doc.at(key)) {
+            require(entry.is_object(),std::string("Invalid glTF object in ")+key);
+            if(!parse(&output.emplace_back(),&error,entry,false) || !error.empty())
+                fail(std::string("glTF decode failed in ")+key+": "+error);
         }
-        avatar.textures.push_back(texture);
+    };
+    section("bufferViews",model.bufferViews,tinygltf::ParseBufferView);
+    section("accessors",model.accessors,tinygltf::ParseAccessor);
+    section("nodes",model.nodes,tinygltf::ParseNode);
+    section("scenes",model.scenes,tinygltf::ParseScene);
+    section("skins",model.skins,tinygltf::ParseSkin);
+    if(doc.contains("scene"))model.defaultScene=static_cast<int>(number(doc.at("scene")));
+    for(const auto& mesh:doc.at("meshes")){
+        auto& output=model.meshes.emplace_back();
+        if(!tinygltf::ParseMesh(&output,&model,&error,&warning,mesh,false,tinygltf::ParseStrictness::Strict) || !error.empty())
+            fail("glTF mesh decode failed: "+error);
+        require(output.primitives.size()==mesh.at("primitives").size(),"Decoder lost primitive data");
     }
+    if(!warning.empty())avatar.warnings.push_back(warning);
+}
+
+void build_materials(const tinygltf::Model& model,Json& doc,Avatar& avatar,const ImportLimits& limits) {
+    const auto count=[&](const char* key){return doc.contains(key)?doc.at(key).size():std::size_t{};};
+    avatar.materials.resize(count("materials"));
+    avatar.textures.resize(count("textures"));
+    avatar.images.resize(count("images"));
+    std::set<int> materials,textures;
+    for(const auto& mesh:model.meshes)for(const auto& p:mesh.primitives)
+        if(p.material>=0)materials.insert(p.material);
     MaterialRepairCollector repairs(avatar.material_corrections);
-    for (std::size_t i = 0; i < model.materials.size(); ++i) {
-        const auto& source = model.materials[i]; Material material; material.name = source.name;
-        material.surface=parse_surface(doc,i,&repairs);
-        material.mtoon=parse_mtoon(doc,i,&repairs);
-        material.base_color=material_base_color(doc,i,&repairs);
-        const auto& info = source.pbrMetallicRoughness.baseColorTexture;
-        material.base_texture = info.index;
-        if (info.index != -1) {
-            indexed(avatar.textures, info.index, "base color texture");
-            // Raw preflight validated the selected UV set and affine transform;
-            // build_meshes bakes those coordinates into each material section.
+    for(std::size_t i=0;i<avatar.materials.size();++i){
+        auto& raw=doc.at("materials").at(i);
+        if(!materials.count(static_cast<int>(i))){
+            // F8 lists every addressable material. An unused slot only needs its display name.
+            const auto name=raw.find("name");
+            if(name!=raw.end()&&name->is_string())avatar.materials[i].name=name->get<std::string>();
+            continue;
         }
-        require(source.alphaMode == "OPAQUE" || source.alphaMode == "MASK" || source.alphaMode == "BLEND", "Invalid alpha mode");
-        material.alpha = source.alphaMode == "MASK" ? AlphaMode::Mask : source.alphaMode == "BLEND" ? AlphaMode::Blend : AlphaMode::Opaque;
-        material.alpha_cutoff = material.mtoon?material_number(doc,i,Json(source.alphaCutoff),"alphaCutoff",0,1,&repairs,"Invalid MToon numeric range"):checked_float(source.alphaCutoff);
-        material.double_sided = source.doubleSided;
-        material.unlit = source.extensions.count("KHR_materials_unlit") != 0;
-        if (source.extensions.count("VRMC_materials_mtoon"))
-            material.mtoon_json = doc.at("materials").at(i).at("extensions").at("VRMC_materials_mtoon").dump();
-        avatar.materials.push_back(std::move(material));
+        require(raw.is_object(),"Invalid surface material object");
+        if(raw.contains("extensions") && raw.at("extensions").contains("VRMC_materials_mtoon")){
+            auto& extensions=raw.at("extensions");
+            const auto& mtoon=extensions.at("VRMC_materials_mtoon");
+            if(!mtoon.is_object() || !mtoon.contains("specVersion") || mtoon.at("specVersion")!="1.0"){
+                extensions.erase("VRMC_materials_mtoon");
+                warn_once(avatar,"MToon shading disabled for materials with an unsupported MToon version.");
+            }
+        }
+        auto& material=avatar.materials[i];
+        material.surface=parse_surface(doc,i,&repairs,&avatar);
+        material.mtoon=parse_mtoon(doc,i,&repairs,&avatar);
+        material.base_color=material_base_color(doc,i,&repairs);
+        if(raw.contains("pbrMetallicRoughness") && raw.at("pbrMetallicRoughness").contains("baseColorTexture")){
+            material.base_texture=surface_texture(raw.at("pbrMetallicRoughness").at("baseColorTexture"),doc,&avatar).texture;
+            textures.insert(material.base_texture);
+        }
+        if(material.surface)
+            for(const auto* binding:{&material.surface->normal,&material.surface->rim,&material.surface->matcap})
+                if(binding->texture>=0)textures.insert(binding->texture);
+        if(material.mtoon)for(const auto& binding:material.mtoon->textures)
+            if(binding.texture>=0)textures.insert(binding.texture);
+        tinygltf::Material source;std::string error,warning;
+        if(!tinygltf::ParseMaterial(&source,&error,&warning,raw,false,tinygltf::ParseStrictness::Strict) || !error.empty())
+            fail("glTF material decode failed: "+error);
+        if(!warning.empty())warn_once(avatar,warning);
+        require(source.alphaMode=="OPAQUE" || source.alphaMode=="MASK" || source.alphaMode=="BLEND","Invalid alpha mode");
+        material.name=std::move(source.name);
+        material.alpha=source.alphaMode=="MASK"?AlphaMode::Mask:source.alphaMode=="BLEND"?AlphaMode::Blend:AlphaMode::Opaque;
+        material.alpha_cutoff=material.mtoon?material_number(doc,i,Json(source.alphaCutoff),"alphaCutoff",0,1,&repairs,"Invalid MToon numeric range"):checked_float(source.alphaCutoff);
+        material.double_sided=source.doubleSided;
+        material.unlit=source.extensions.count("KHR_materials_unlit")!=0;
+    }
+    ImageBudget budget(limits,avatar.images.size());
+    for(int i:textures){
+        const auto& raw=doc.at("textures").at(i);
+        const auto image=number(raw.at("source"));
+        require(image<avatar.images.size(),"Invalid texture image reference");
+        auto& texture=avatar.textures[i];texture.image=static_cast<int>(image);budget.needed[image]=true;
+        if(!raw.contains("sampler"))continue;
+        const auto index=number(raw.at("sampler"));
+        require(index<count("samplers"),"Invalid texture sampler reference");
+        const auto& sampler=doc.at("samplers").at(index);
+        require(sampler.is_object(),"Invalid texture sampler");
+        for (const char* name : {"wrapS", "wrapT"}) if (sampler.contains(name)) {
+            const auto wrap = field(sampler, name);
+            require(wrap == 33071 || wrap == 33648 || wrap == 10497, "Invalid sampler wrap mode");
+        }
+        if (sampler.contains("magFilter")) {
+            const auto filter = field(sampler, "magFilter");
+            require(filter == 9728 || filter == 9729, "Invalid sampler magnification filter");
+        }
+        if (sampler.contains("minFilter")) {
+            const auto filter = field(sampler, "minFilter");
+            require(filter == 9728 || filter == 9729 || (filter >= 9984 && filter <= 9987), "Invalid sampler minification filter");
+        }
+        texture.wrap_s=sampler.value("wrapS",10497);
+        texture.wrap_t=sampler.value("wrapT",10497);
+        texture.min_filter=sampler.value("minFilter",9987);
+        texture.mag_filter=sampler.value("magFilter",9729);
+    }
+    for(std::size_t i=0;i<avatar.images.size();++i){
+        tinygltf::Image image;
+        const unsigned char* pixels=nullptr;
+        int size=0,width=0,height=0;
+        if(budget.needed[i]){
+            const auto& raw=doc.at("images").at(i);
+            require(!raw.contains("uri"),"Image URI is unsupported; use embedded PNG/JPEG");
+            const auto mime=raw.value("mimeType",std::string{});
+            require(mime=="image/png" || mime=="image/jpeg","Unsupported image MIME type");
+            const auto index=number(raw.at("bufferView"));
+            require(index<model.bufferViews.size(),"Invalid image bufferView");
+            const auto& view=model.bufferViews[index];
+            size=static_cast<int>(view.byteLength); // entire BIN was checked against INT_MAX
+            pixels=view_data(model,static_cast<int>(index),0);
+            for(const auto* key:{"width","height"})
+                require(field(raw,key)<=std::numeric_limits<int>::max(),"Image dimension exceeds decoder range");
+            width=static_cast<int>(field(raw,"width"));height=static_cast<int>(field(raw,"height"));
+        }
+        std::string error,warning;
+        if(!load_image(&image,static_cast<int>(i),&error,&warning,width,height,pixels,size,&budget))fail(error);
+        avatar.images[i]={image.width,image.height,std::move(image.image)};
     }
 }
 #include "import_normals.inl"
@@ -587,39 +684,16 @@ std::vector<detail::ConstraintStep> detail::node_constraint_order(const Avatar& 
 
 ImportResult load_vrm_bytes(const Bytes& bytes, const ImportLimits& limits) {
     try {
-        const auto doc = preflight(bytes, limits);
-        tinygltf::TinyGLTF loader; tinygltf::Model model; std::string error, warning;
-        ImageBudget image_budget(limits,doc); loader.SetImageLoader(load_image, &image_budget);
-        const bool decoded = loader.LoadBinaryFromMemory(&model, &error, &warning, bytes.data(), static_cast<unsigned int>(bytes.size()));
-        require(decoded && error.empty(), "glTF decode failed: " + error);
-        require(model.meshes.size() == doc.at("meshes").size(), "Decoder lost mesh data");
-        for (std::size_t i = 0; i < model.meshes.size(); ++i)
-            require(model.meshes[i].primitives.size() == doc.at("meshes").at(i).at("primitives").size(),
-                    "Decoder lost primitive data");
-        Avatar avatar; if (!warning.empty()) avatar.warnings.push_back(warning);
+        Avatar avatar;
+        auto doc=preflight(bytes,limits,avatar);
+        tinygltf::Model model;
+        decode_geometry(doc,bytes,model,avatar);
         build_nodes(model, avatar); build_humanoid(doc, avatar); build_constraints(doc,avatar);
-        build_skins(model, avatar, limits); build_springs(doc,avatar); build_materials(model, doc, avatar); build_meshes(model, doc, avatar, limits);
+        std::set<int> legacy_roots;
+        build_skins(model, avatar, limits); build_springs(doc,avatar,legacy_roots); build_materials(model, doc, avatar, limits); build_meshes(model, doc, avatar, limits);
         // Supplemental legacy recovery is optional, even under allocation pressure.
-        try { recover_vrm0_springs(doc, avatar); } catch (const std::bad_alloc&) { /* keep authored springs */ }
-        std::set<std::string> used(model.extensionsUsed.begin(), model.extensionsUsed.end());
-        if (used.count("VRMC_materials_mtoon") || used.count("VRM"))
-            avatar.warnings.push_back("MToon parameters preserved where available; toon lighting/outlines are not implemented.");
+        try { recover_vrm0_springs(legacy_roots, avatar); } catch (const std::bad_alloc&) { /* keep authored springs */ }
         return {std::move(avatar), {}};
-    } catch (const std::bad_alloc&) { return {{}, "Out of memory"}; }
-    catch (const std::exception& e) { return {{}, e.what()}; }
-}
-ImportResult load_vrm(const std::filesystem::path& path, const ImportLimits& limits) {
-    try {
-        std::ifstream file(path, std::ios::binary | std::ios::ate);
-        if (!file) return {{}, "Cannot open VRM file"};
-        const auto length = file.tellg();
-        if (length < 0 || static_cast<std::uint64_t>(length) > limits.file_bytes ||
-            static_cast<std::uint64_t>(length) > static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
-            return {{}, "VRM file exceeds size limit"};
-        Bytes bytes(static_cast<std::size_t>(length)); file.seekg(0);
-        if (!file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())))
-            return {{}, "Cannot read complete VRM file"};
-        return load_vrm_bytes(bytes, limits);
     } catch (const std::bad_alloc&) { return {{}, "Out of memory"}; }
     catch (const std::exception& e) { return {{}, e.what()}; }
 }

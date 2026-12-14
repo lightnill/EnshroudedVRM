@@ -22,7 +22,7 @@ bool make_native_tool_slot_edits(const NativeVisualSlots&,
     const std::array<ToolHandCorrection,2>&,std::uint64_t sampled,std::uint64_t now,
     NativeToolSlotEdits&) noexcept;
 struct NativeToolSlotTarget {
-    std::uint64_t client_slots=0,render_transform=0,system_function_slot=0,original_function=0,publish_call_site=0;
+    std::uint64_t client_slots=0,render_transform=0,original_function=0,publish_call_site=0;
     std::uint32_t entity_id=0;
     // Optional local equipment state. Absence disables secondary contact only.
     std::uint64_t equipment_animation_sets=0,client_ranged_weapon=0;

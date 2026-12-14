@@ -1,12 +1,60 @@
 // Included inside vrm_asset.cpp's private importer namespace. Metadata parsing
 // shares its raw-number validation; it never uses TinyGLTF's narrowed integers.
-void build_springs(const Json& doc, Avatar& avatar) {
+// Published state for earlier accepted chains. A tentative copy lets a bad
+// later joint roll back its entire chain without retraversing earlier subtrees.
+struct SpringTopology {
+    explicit SpringTopology(std::size_t n):simulated(n),skipped(n),centers(n),forbidden_centers(n){}
+    std::vector<bool> simulated,skipped,centers,forbidden_centers;
+    std::size_t visits=0,collisions=0;
+};
+void validate_spring_chain(const Avatar& avatar,std::size_t first,const std::vector<bool>& protected_nodes,
+                           SpringTopology& topology) {
+    auto ancestor=[&](int a,int b){for(int n=b;n>=0;n=avatar.nodes[n].parent)if(n==a)return true;return false;};
+    for(auto i=first;i<avatar.spring_joints.size();++i){
+        const auto& j=avatar.spring_joints[i];
+        require(!topology.simulated[j.node],"Duplicated spring joint");
+        require(!topology.skipped[j.node],"Overlapping spring joint paths");
+        topology.simulated[j.node]=true;
+        if(j.child>=0){
+            require(j.node!=j.child&&ancestor(j.node,j.child),"Invalid spring joint hierarchy");
+            for(int n=avatar.nodes[j.child].parent;n!=j.node;n=avatar.nodes[n].parent){
+                require(!topology.simulated[n],"Overlapping spring joint paths");
+                topology.skipped[n]=true;
+            }
+        }
+        if(j.center>=0){
+            require(ancestor(j.center,j.node),"Invalid spring center hierarchy");
+            require(!topology.forbidden_centers[j.center],"Spring center depends on another simulation chain");
+            topology.centers[j.center]=true;
+        }
+        std::vector<int> subtree{j.node};
+        for(std::size_t cursor=0;cursor<subtree.size();++cursor){
+            require(topology.visits+subtree.size()<=16384,"Spring descendant work limit");
+            const int n=subtree[cursor];
+            require(!protected_nodes[n],"Spring subtree owns a humanoid bone or collider");
+            if(n!=j.node || j.center!=j.node){
+                require(!topology.centers[n],"Spring center depends on another simulation chain");
+                topology.forbidden_centers[n]=true;
+            }
+            const auto& children=avatar.nodes[n].children;
+            subtree.insert(subtree.end(),children.begin(),children.end());
+        }
+        topology.visits+=subtree.size();
+        topology.collisions+=j.colliders.size()*2;
+        require(topology.collisions<=16384,"Spring collision work limit");
+    }
+}
+
+void build_springs(const Json& doc, Avatar& avatar, std::set<int>& legacy_roots) {
     const auto& extensions=doc.at("extensions");
     const bool v1=extensions.contains("VRMC_springBone");
     const bool v0=avatar.version==VrmVersion::V0 && extensions.at("VRM").contains("secondaryAnimation");
     const auto required=doc.value("extensionsRequired",Json::array());
     const bool mandatory=std::find(required.begin(),required.end(),"VRMC_springBone")!=required.end();
-    if(!v1&&!v0){require(!mandatory,"Required spring metadata missing");return;}
+    if(!v1&&!v0){
+        if(mandatory)avatar.warnings.push_back("Spring bones disabled: required spring metadata missing.");
+        return;
+    }
     try {
         const auto& source=v1?extensions.at("VRMC_springBone"):extensions.at("VRM").at("secondaryAnimation");
         require(source.is_object(),"Invalid spring object");
@@ -72,58 +120,76 @@ void build_springs(const Json& doc, Avatar& avatar) {
             if(!v1)out.gravity[2]=-out.gravity[2];
             return out;
         };
-        auto add_joint=[&](SpringJoint j){require(avatar.spring_joints.size()<256,"Spring joint limit");avatar.spring_joints.push_back(std::move(j));};
+        // A chain is atomic. Validate it with previously accepted chains before
+        // publishing its roots for optional VRM0 sibling recovery.
+        SpringTopology topology(avatar.nodes.size());
+        std::vector<bool> protected_nodes(avatar.nodes.size());
+        for(const auto& h:avatar.humanoid)protected_nodes[h.second]=true;
+        for(const auto& c:avatar.spring_colliders)protected_nodes[c.node]=true;
+        auto chain=[&](auto append){
+            const auto begin=avatar.spring_joints.size();
+            try {
+                append();
+                if(avatar.spring_joints.size()>begin){
+                    auto candidate=topology;
+                    validate_spring_chain(avatar,begin,protected_nodes,candidate);
+                    topology=std::move(candidate);
+                }
+                return true;
+            } catch(const std::bad_alloc&) { throw; }
+            catch(const std::exception& error) {
+                avatar.spring_joints.resize(begin);
+                warn_once(avatar,std::string("Spring chain skipped: ")+error.what());
+                return false;
+            }
+        };
+        auto add_joint=[&](SpringJoint j){
+            require(avatar.spring_joints.size()<256,"Spring joint limit");
+            avatar.spring_joints.push_back(std::move(j));
+        };
         if(v1) {
-            for(const auto& s:array(source,"springs",256)) {
+            for(const auto& s:array(source,"springs",256))chain([&]{
                 const auto joints=array(s,"joints",257);const int ctr=center(s);const auto cols=group_indices(s);
                 for(std::size_t i=0;i<joints.size();++i) {
                     auto j=settings(joints[i]);j.node=node(joints[i],"node");j.center=ctr;j.colliders=cols;
                     if(i+1<joints.size()){j.child=node(joints[i+1],"node");add_joint(std::move(j));}
                 }
-            }
+            });
         } else {
             for(const auto& s:array(source,"boneGroups",256)) {
-                auto prototype=settings(s);prototype.center=center(s);prototype.colliders=group_indices(s);
+                SpringJoint prototype;
+                Json bones;
+                try {
+                    prototype=settings(s);prototype.center=center(s);prototype.colliders=group_indices(s);
+                    bones=array(s,"bones",256);
+                } catch(const std::bad_alloc&) { throw; }
+                catch(const std::exception& error) {
+                    warn_once(avatar,std::string("Spring group skipped: ")+error.what());
+                    continue;
+                }
                 std::set<int> group_nodes;
-                for(const auto& root:array(s,"bones",256)) {
-                    Json ref={{"node",root}};std::vector<int> queue{node(ref,"node")};
-                    for(std::size_t i=0;i<queue.size();++i) {
-                        require(queue.size()<=256,"Spring recursive node limit");const int n=queue[i];auto j=prototype;j.node=n;
-                        if(!group_nodes.insert(n).second)continue;
-                        const auto& children=avatar.nodes[n].children;j.child=children.empty()?-1:children.front();add_joint(std::move(j));queue.insert(queue.end(),children.begin(),children.end());
+                for(const auto& root:bones) {
+                    std::vector<int> added;int nroot=-1;
+                    if(chain([&]{
+                        nroot=node(Json{{"node",root}},"node");
+                        std::vector<int> queue{nroot};
+                        for(std::size_t i=0;i<queue.size();++i) {
+                            require(queue.size()<=256,"Spring recursive node limit");
+                            const int n=queue[i];if(group_nodes.count(n))continue;
+                            auto j=prototype;j.node=n;added.push_back(n);
+                            const auto& children=avatar.nodes[n].children;j.child=children.empty()?-1:children.front();
+                            add_joint(std::move(j));queue.insert(queue.end(),children.begin(),children.end());
+                        }
+                    })){
+                        group_nodes.insert(added.begin(),added.end());
+                        legacy_roots.insert(nroot);
                     }
                 }
             }
         }
-        std::set<int> simulated;
-        auto ancestor=[&](int a,int b){for(int n=b;n>=0;n=avatar.nodes[n].parent)if(n==a)return true;return false;};
-        for(const auto& j:avatar.spring_joints) {
-            require(simulated.insert(j.node).second,"Duplicated spring joint");
-            require(j.child<0||(j.child!=j.node&&ancestor(j.node,j.child)),"Invalid spring joint hierarchy");
-            require(j.center<0||ancestor(j.center,j.node),"Invalid spring center hierarchy");
-            for(const auto& h:avatar.humanoid)require(!ancestor(j.node,h.second),"Spring joint owns humanoid bone");
-        }
-        // Skipped intermediate nodes cannot be reused by another chain.
-        for(const auto& j:avatar.spring_joints)if(j.child>=0)for(int n=avatar.nodes[j.child].parent;n!=j.node;n=avatar.nodes[n].parent)
-            require(!simulated.count(n),"Overlapping spring joint paths");
-        // Check runtime support here too, so a required extension cannot pass
-        // import and then silently lose simulation during solver construction.
-        std::vector<bool> secondary(avatar.nodes.size());std::size_t visits=0,collisions=0;
-        for(const auto& j:avatar.spring_joints) {
-            std::vector<int> subtree{j.node};
-            for(std::size_t cursor=0;cursor<subtree.size();++cursor) {
-                require(visits+subtree.size()<=16384,"Spring descendant work limit");
-                const int n=subtree[cursor];secondary[n]=true;const auto& children=avatar.nodes[n].children;subtree.insert(subtree.end(),children.begin(),children.end());
-            }
-            visits+=subtree.size();collisions+=j.colliders.size()*2;require(collisions<=16384,"Spring collision work limit");
-        }
-        for(const auto& c:avatar.spring_colliders)require(!secondary[c.node],"Spring collider depends on simulated subtree");
-        for(const auto& j:avatar.spring_joints)if(j.center>=0&&secondary[j.center])
-            for(const auto& owner:avatar.spring_joints)if(ancestor(owner.node,j.center))
-                require(owner.node==j.center&&owner.center==j.center,"Spring center depends on another simulation chain");
-    } catch(const std::exception& error) {
-        avatar.spring_colliders.clear();avatar.spring_joints.clear();
-        if(mandatory)fail(std::string("Invalid required spring bones: ")+error.what());
+    } catch(const std::bad_alloc&) { throw; }
+    catch(const std::exception& error) {
+        legacy_roots.clear();avatar.spring_colliders.clear();avatar.spring_joints.clear();
         avatar.warnings.push_back(std::string("Spring bones disabled: ")+error.what());
     }
 }
@@ -131,17 +197,9 @@ void build_springs(const Json& doc, Avatar& avatar) {
 // VRM0 exporters sometimes put a spring on an unweighted duplicate of the
 // visible chain. Use imported matrices and actual vertex influences; skin joint
 // membership alone is insufficient. This runs once, after mesh validation.
-void recover_vrm0_springs(const Json& doc, Avatar& avatar) {
-    if (avatar.version != VrmVersion::V0 || avatar.spring_joints.empty() ||
-        doc.at("extensions").contains("VRMC_springBone")) return;
-    const auto& nodes = avatar.nodes;
-    const auto& groups = doc.at("extensions").at("VRM").at("secondaryAnimation").at("boneGroups");
-    std::set<int> roots;
-    for (const auto& group : groups)
-        if (group.contains("bones")) for (int root : group.at("bones"))
-            if (nodes[root].parent >= 0 && nodes[nodes[root].parent].children.size() > 1) roots.insert(root);
-    if (roots.empty()) return;
-
+void recover_vrm0_springs(const std::set<int>& roots, Avatar& avatar) {
+    if(roots.empty())return;
+    const auto& nodes=avatar.nodes;
     std::vector<bool> weighted(nodes.size()), reserved(nodes.size());
     std::vector<std::vector<bool>> slots(avatar.meshes.size());
     std::vector<bool> scanned(avatar.meshes.size());
@@ -188,6 +246,7 @@ void recover_vrm0_springs(const Json& doc, Avatar& avatar) {
     std::vector<Proposal> proposals;
     std::vector<unsigned> claims(nodes.size());
     for (int root : roots) {
+        if(nodes[root].parent<0 || nodes[nodes[root].parent].children.size()<2)continue;
         const auto from=subtree(root);
         if (std::any_of(from.begin(),from.end(),[&](int n){return weighted[n] || nodes[n].mesh>=0;})) continue;
         const auto& j=avatar.spring_joints[settings[root]];

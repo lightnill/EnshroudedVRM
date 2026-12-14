@@ -321,11 +321,8 @@ NativeAvatarUploadState NativeAvatarAssetStager::update_candidate(VkQueue queue,
 }
 NativeAvatarUploadState NativeAvatarAssetStager::update(VkQueue queue,std::uint32_t family,std::uint64_t generation,const std::shared_ptr<const vrm::Avatar>& avatar,const std::shared_ptr<const NativeSkinAsset>& skin)noexcept {
     try{NativeSurfaceSelection basic;if(avatar)basic.features.resize(avatar->materials.size()+1);
-        return update(queue,family,generation,avatar,skin,basic);
+        return update_mtoon(queue,family,generation,avatar,skin,basic,{});
     }catch(...){impl_->error="Avatar GPU selection allocation failed";impl_->state=NativeAvatarUploadState::Failed;return impl_->state;}
-}
-NativeAvatarUploadState NativeAvatarAssetStager::update(VkQueue queue,std::uint32_t family,std::uint64_t generation,const std::shared_ptr<const vrm::Avatar>& avatar,const std::shared_ptr<const NativeSkinAsset>& skin,const NativeSurfaceSelection& selection,const std::shared_ptr<NativeAvatarGpuAssets>& reuse)noexcept {
-    return update_mtoon(queue,family,generation,avatar,skin,selection,{},reuse);
 }
 NativeAvatarUploadState NativeAvatarAssetStager::update_mtoon(VkQueue queue,std::uint32_t family,std::uint64_t generation,const std::shared_ptr<const vrm::Avatar>& avatar,const std::shared_ptr<const NativeSkinAsset>& skin,const NativeSurfaceSelection& selection,const std::shared_ptr<const NativeMToonRequest>& mtoon_request,const std::shared_ptr<NativeAvatarGpuAssets>& reuse)noexcept {
     try{
@@ -351,17 +348,11 @@ NativeAvatarUploadState NativeAvatarAssetStager::update_mtoon(VkQueue queue,std:
 std::shared_ptr<NativeAvatarGpuAssets> NativeAvatarAssetStager::ready(std::uint64_t generation,const std::shared_ptr<const vrm::Avatar>& asset)const noexcept {
     return impl_->state==NativeAvatarUploadState::Ready&&impl_->job&&!impl_->job->cancelled&&impl_->job->generation==generation&&impl_->job->assets->avatar()==asset?impl_->job->assets:nullptr;
 }
-std::shared_ptr<NativeAvatarGpuAssets> NativeAvatarAssetStager::ready(std::uint64_t generation,const std::shared_ptr<const vrm::Avatar>& asset,const NativeSurfaceSelection& selection)const noexcept {
-    auto result=ready(generation,asset);return result&&result->surface_selection()==selection?result:nullptr;
-}
 std::shared_ptr<NativeAvatarGpuAssets> NativeAvatarAssetStager::take_ready(std::uint64_t generation,const std::shared_ptr<const vrm::Avatar>& asset)noexcept {
     auto result=ready(generation,asset);if(result){impl_->job.reset();impl_->clear_failure();impl_->state=NativeAvatarUploadState::Idle;}return result;
 }
-std::shared_ptr<NativeAvatarGpuAssets> NativeAvatarAssetStager::take_ready(std::uint64_t generation,const std::shared_ptr<const vrm::Avatar>& asset,const NativeSurfaceSelection& selection)noexcept {
-    auto result=ready(generation,asset,selection);if(result){impl_->job.reset();impl_->clear_failure();impl_->state=NativeAvatarUploadState::Idle;}return result;
-}
 std::shared_ptr<NativeAvatarGpuAssets> NativeAvatarAssetStager::ready(std::uint64_t generation,const std::shared_ptr<const vrm::Avatar>& asset,const NativeSurfaceSelection& selection,const std::shared_ptr<const NativeMToonRequest>& request)const noexcept {
-    auto result=ready(generation,asset,selection);return result&&result->mtoon_request()==request?result:nullptr;
+    auto result=ready(generation,asset);return result&&result->surface_selection()==selection&&result->mtoon_request()==request?result:nullptr;
 }
 std::shared_ptr<NativeAvatarGpuAssets> NativeAvatarAssetStager::take_ready(std::uint64_t generation,const std::shared_ptr<const vrm::Avatar>& asset,const NativeSurfaceSelection& selection,const std::shared_ptr<const NativeMToonRequest>& request)noexcept {
     auto result=ready(generation,asset,selection,request);if(result){impl_->job.reset();impl_->clear_failure();impl_->state=NativeAvatarUploadState::Idle;}return result;

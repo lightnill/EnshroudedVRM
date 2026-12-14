@@ -1,5 +1,8 @@
 #pragma once
-#include "native_mtoon_probe_copy.hpp"
+#include "native_mtoon_probe_capabilities.hpp"
+#include <cstddef>
+#include <cstdint>
+#include <memory>
 #include "native_state.hpp"
 namespace evrm {
 struct NativeMToonProbeProgramShape {

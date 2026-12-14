@@ -200,7 +200,7 @@ ModOverlay::~ModOverlay(){
     for(auto& item:impl->swaps)safe&=impl->retire(*item.second);
     if(!safe||impl->uncertain)impl.release();
 }
-void ModOverlay::swapchain_created(const SwapchainState& source,HWND window,bool eligible)noexcept {
+void ModOverlay::swapchain_created(const SwapchainState& source,HWND window,OverlayShape shape)noexcept {
     try{std::lock_guard<std::mutex> guard(impl->mutex);
         if(!impl->enabled||impl->uncertain||!window||impl->swaps.size()>=8||source.images.empty()||source.images.size()>16){
             if(!impl->enabled){}
@@ -209,10 +209,14 @@ void ModOverlay::swapchain_created(const SwapchainState& source,HWND window,bool
             else impl->reject(9,"mod-menu.rejected reason=swapchain-limits");
             return;}
         const auto format=source.format;const bool color=format==VK_FORMAT_R8G8B8A8_UNORM||format==VK_FORMAT_R8G8B8A8_SRGB||format==VK_FORMAT_B8G8R8A8_UNORM||format==VK_FORMAT_B8G8R8A8_SRGB;
-        if(!eligible||!color||!(source.usage&VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)||!source.extent.width||!source.extent.height){
-            if(!eligible)impl->reject(1,"mod-menu.rejected reason=swapchain-shape");
+        if(shape!=OverlayShape::Supported||!color||!(source.usage&VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)||!source.extent.width||!source.extent.height){
+            if(shape==OverlayShape::Layers)impl->reject(1,"mod-menu.rejected reason=swapchain-layers");
+            else if(shape==OverlayShape::Protected)impl->reject(10,"mod-menu.rejected reason=swapchain-protected");
+            else if(shape==OverlayShape::ColorSpace)impl->reject(11,"mod-menu.rejected reason=swapchain-colorspace");
+            else if(shape==OverlayShape::Transform)impl->reject(12,"mod-menu.rejected reason=swapchain-transform");
             else if(!color)impl->reject(2,"mod-menu.rejected reason=swapchain-format");
             else if(!(source.usage&VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT))impl->reject(3,"mod-menu.rejected reason=swapchain-usage");
+            else impl->reject(13,"mod-menu.rejected reason=swapchain-extent");
             const auto token=mod_input_admission(window);if(token)mod_input_retire(window,token);return;}
         auto state=std::make_unique<Swapchain>();state->source=source;state->window=window;impl->swaps.emplace(source.swapchain,std::move(state));
     }catch(...){log_event("mod-menu.swapchain-unavailable");}
@@ -222,6 +226,14 @@ void ModOverlay::swapchain_destroyed(VkSwapchainKHR swapchain)noexcept {
         if(impl->retire(*found->second))impl->swaps.erase(found);
     }catch(...){}
 }
+#ifdef EVRM_DEV_HELPER
+std::uint64_t ModOverlay::input_admission(VkSwapchainKHR swapchain)noexcept {
+    try{if(!impl)return 0;std::lock_guard<std::mutex> guard(impl->mutex);
+        const auto found=impl->swaps.find(swapchain);if(found==impl->swaps.end()||impl->uncertain)return 0;
+        const auto& state=*found->second;return state.attached&&!state.disabled&&state.admission&&mod_input_admission(state.window)==state.admission?state.admission:0;
+    }catch(...){return 0;}
+}
+#endif
 void ModOverlay::acquired(VkSwapchainKHR swapchain,std::uint32_t index,VkResult result)noexcept {
     try{std::lock_guard<std::mutex> guard(impl->mutex);const auto found=impl->swaps.find(swapchain);
         if(found!=impl->swaps.end()&&index<found->second->source.images.size())found->second->images[index].ownership.acquired(result);
@@ -311,8 +323,14 @@ void ModOverlay::before_present(VkQueue queue,std::uint32_t family,const VkPrese
             if(result.changed)request_mod_settings(settings);
             if(close)impl->close(state,6,"mod-menu.close.menu-request");
             if(result.avatar_action.kind!=AvatarActionKind::None
+#ifdef EVRM_DEV_HELPER
+                &&!(input.virtual_menu&&result.avatar_action.kind==AvatarActionKind::Browse)
+#endif
             )apply_avatar_action(result.avatar_action,reinterpret_cast<std::uintptr_t>(state.window));
             if(result.report_action.kind!=DebugReportActionKind::None
+#ifdef EVRM_DEV_HELPER
+                &&!(input.virtual_menu&&result.report_action.kind==DebugReportActionKind::OpenFolder)
+#endif
             )debug_report_apply(result.report_action);
             if(result.result==VK_NOT_READY&&!result.submitted){++state.counts.skipped_other;return;}
             const auto action=image.ownership.submit_result(result.result);

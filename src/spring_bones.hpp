@@ -27,12 +27,19 @@ class SpringBones {
 public:
     explicit SpringBones(const Avatar&,SpringMotion=SpringMotion::Authored);
     ~SpringBones();
+#ifdef EVRM_DEV_HELPER
+    // Diagnostic replay owns all mutable history and retains the same immutable asset.
+    std::unique_ptr<SpringBones> observation_copy() const;
+#endif
     bool ready() const noexcept;
     const std::string& error() const noexcept;
     std::size_t joint_count() const noexcept;
     SpringUpdate update(RetargetResult&,const SpringFrame&) noexcept;
 private:
     struct Impl;
+#ifdef EVRM_DEV_HELPER
+    explicit SpringBones(std::unique_ptr<Impl> state);
+#endif
     std::unique_ptr<Impl> impl_;
 };
 // Optional simulation allocation must not prevent the base avatar from loading.

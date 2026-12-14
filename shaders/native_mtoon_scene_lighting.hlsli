@@ -101,6 +101,9 @@ bool native_mtoon_begin_scene_radiance(NativeMToonSceneLightParameters scene,Byt
     // Keep native exposure/grey metering on the physical incident response.
     // The optional native colour policy changes only MToon's ambient tint.
     const float3 physicalDiffuse=mainLight.indirect+(mainLight.color*units.visibility)*max(dot(mainLight.normal,mainLight.direction),0.0f);
+#ifdef EVRM_NUMERIC_CAPTURE
+    evrm_numeric_raw_indirect=mainLight.indirect;evrm_numeric_raw_equalized=mainLight.equalized;
+#endif
 #if EVRM_NATIVE_MTOON_SOFTEN_AMBIENT
     const float3 luminance=float3(.2125f,.7154f,.0721f);
     mainLight.indirect=lerp(mainLight.indirect,dot(mainLight.indirect,luminance).xxx,.5f);

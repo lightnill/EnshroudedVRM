@@ -6,6 +6,9 @@ void GpuProbe::buffer_bound(VkBuffer buffer,VkDeviceMemory memory,bool ordinary)
     std::lock_guard<std::mutex> lock(impl->mutex);
     const auto found=impl->buffers.find(buffer);
     if(found!=impl->buffers.end()){
+#ifdef EVRM_DEV_HELPER
+        if(found->second.memory&&(!ordinary||found->second.memory!=memory))dev_helper_source_retired(bits(buffer));
+#endif
         found->second.memory=ordinary?memory:VK_NULL_HANDLE;
     }
 }
@@ -14,6 +17,9 @@ void GpuProbe::memory_destroyed(VkDeviceMemory memory) {
     {
         std::lock_guard<std::mutex> lock(impl->mutex);
         for(auto& buffer:impl->buffers)if(buffer.second.memory==memory){
+#ifdef EVRM_DEV_HELPER
+            dev_helper_source_retired(bits(buffer.first));
+#endif
             buffer.second.memory=VK_NULL_HANDLE;
         }
     }
@@ -34,6 +40,7 @@ bool GpuProbe::Impl::complete_slot(AsyncSlot& slot,bool wait) {
         (async_fence_status?async_fence_status:proc<PFN_vkGetFenceStatus>("vkGetFenceStatus"))(device,slot.fence);
     if(result==VK_SUCCESS){slot.pending=false;slot.ready=true;return true;}
     if(result==VK_NOT_READY||result==VK_TIMEOUT)return false;
+    if(!async_disabled)log_event_lazy([&]{return "probe.async.disabled reason=fence-error result="+std::to_string(result);});
     async_disabled=true;
     if(result==VK_ERROR_DEVICE_LOST){slot.pending=false;slot.ready=false;slot.plan={};return true;}
     return false; // An error is not completion; preserve all pending resources.
@@ -111,7 +118,7 @@ void GpuProbe::configure_async(VkQueue queue,const std::map<std::string,std::siz
     try {
         std::lock_guard<std::mutex> lock(impl->readback_mutex);
         if(impl->async_disabled)return;
-        if(impl->async_queue&&impl->async_queue!=queue){impl->async_disabled=true;return;}
+        if(impl->async_queue&&impl->async_queue!=queue){log_event("probe.async.disabled reason=second-queue");impl->async_disabled=true;return;}
         if(!impl->async_queue)log_event("probe.async.enabled slots=3 maximum-slot-bytes=33554432");
         if(impl->decode_worker_requested&&!impl->decode_worker_attempted){
             impl->decode_worker_attempted=true;
@@ -133,8 +140,7 @@ VkResult GpuProbe::submit_async(VkQueue queue,uint32_t count,const VkSubmitInfo*
     try {
         std::lock_guard<std::mutex> copying(impl->readback_mutex);
         // Reuse the native backend's existing single-device shape proof. Its
-        // one known timeline payload is unchanged because no semaphore count,
-        // value or signal scope is changed. Unknown/protected chains decline.
+        // wait-stage proof applies to both inline and appended captures.
         if(!count||count>64||!submits)return next(queue,count,submits,fence);
         std::vector<Impl::AsyncSlot*> selected;
         std::set<VkCommandBuffer> inline_commands;
@@ -147,7 +153,8 @@ VkResult GpuProbe::submit_async(VkQueue queue,uint32_t count,const VkSubmitInfo*
             }
         }
         bool supported=!impl->async_disabled&&impl->async_queue==queue&&epoch;
-        for(uint32_t i=0;i<count;++i)supported=supported&&native_legacy_submit_supported(submits[i]);
+        std::array<bool,64> can_append{};
+        for(uint32_t i=0;i<count;++i)supported=supported&&native_legacy_submit_supported(submits[i],&can_append[i]);
         if(!supported){called=true;result=next(queue,count,submits,fence);
             if(!selected.empty()){impl->mark_submitted(queue,selected,epoch,false);if(result!=VK_SUCCESS)for(auto* slot:selected)slot->recorded=true;}
             return result;
@@ -159,10 +166,15 @@ VkResult GpuProbe::submit_async(VkQueue queue,uint32_t count,const VkSubmitInfo*
         }
         std::vector<VkSubmitInfo> batches(submits,submits+count);
         std::vector<std::vector<VkCommandBuffer>> commands(count);
-        bool planned=false;
+        bool planned=false,appended=false;
         for(uint32_t i=0;i<count;++i) {
             const auto& batch=submits[i];
             if(!batch.commandBufferCount)continue;
+            if(!can_append[i]){
+                planned|=std::any_of(batch.pCommandBuffers,batch.pCommandBuffers+batch.commandBufferCount,
+                    [&](VkCommandBuffer command){return inline_commands.count(command)!=0;});
+                continue;
+            }
             for(uint32_t c=0;c<batch.commandBufferCount;++c){
                 const auto original=batch.pCommandBuffers[c];commands[i].push_back(original);
                 if(inline_commands.count(original)){planned=true;continue;}
@@ -185,7 +197,7 @@ VkResult GpuProbe::submit_async(VkQueue queue,uint32_t count,const VkSubmitInfo*
                 available->epoch=epoch;available->started_ms=GetTickCount64();
                 selected.push_back(available);
             }
-            if(commands[i].size()!=batch.commandBufferCount){batches[i].commandBufferCount=static_cast<uint32_t>(commands[i].size());batches[i].pCommandBuffers=commands[i].data();}
+            if(commands[i].size()!=batch.commandBufferCount){appended=true;batches[i].commandBufferCount=static_cast<uint32_t>(commands[i].size());batches[i].pCommandBuffers=commands[i].data();}
         }
         // Ready slots belong to the consumer until it decodes them. A full
         // ring skips sampling and keeps the native submit moving.
@@ -203,7 +215,7 @@ VkResult GpuProbe::submit_async(VkQueue queue,uint32_t count,const VkSubmitInfo*
             };
             for(auto* slot:selected)slot->publishable=live(live,slot->plan);
         }
-        called=true;result=next(queue,count,batches.data(),fence);
+        called=true;result=next(queue,count,appended?batches.data():submits,fence);
         if(result!=VK_SUCCESS){std::vector<Impl::AsyncSlot*> recorded;
             for(auto* slot:selected)if(slot->recorded)recorded.push_back(slot);else slot->plan={};
             if(!recorded.empty()){impl->mark_submitted(queue,recorded,epoch,false);for(auto* slot:recorded)slot->recorded=true;}

@@ -1,9 +1,9 @@
 // Raw JSON is checked before TinyGLTF can narrow or discard texture metadata.
-SurfaceTexture surface_texture(const Json& texture,const Json& doc){
+SurfaceTexture surface_texture(const Json& texture,const Json& doc,Avatar* avatar=nullptr){
     require(texture.is_object(),"Invalid surface texture object");
     const auto index=number(texture.at("index"));
     require(doc.contains("textures")&&index<doc.at("textures").size(),"Invalid surface texture reference");
-    const auto uv=validate_base_texture_uv(texture);SurfaceTexture out;out.texture=static_cast<int>(index);
+    const auto uv=validate_base_texture_uv(texture,avatar);SurfaceTexture out;out.texture=static_cast<int>(index);
     out.texcoord=static_cast<int>(uv.coordinate);out.rotation=static_cast<float>(uv.rotation);
     for(int c=0;c<2;++c){out.offset[c]=static_cast<float>(uv.offset[c]);out.scale[c]=static_cast<float>(uv.scale[c]);}
     return out;
@@ -13,14 +13,14 @@ bool surface_rim_uses_uv(const MaterialSurface& s){
     return s.rim.texture>=0&&(surface_color_nonzero(s.rim_color)||
         (s.kind==SurfaceKind::MToon1&&s.matcap.texture>=0&&surface_color_nonzero(s.matcap_factor)));
 }
-std::shared_ptr<const MaterialSurface> parse_surface(const Json& doc,std::size_t index,MaterialRepairCollector* repairs=nullptr){
+std::shared_ptr<const MaterialSurface> parse_surface(const Json& doc,std::size_t index,MaterialRepairCollector* repairs=nullptr,Avatar* avatar=nullptr){
     const auto& m=doc.at("materials").at(index);require(m.is_object(),"Invalid surface material object");
     auto surface_number=[&](const Json& v,const std::string& property,double low=-1e12,double high=1e12){
         require(v.is_number(),"Invalid surface number type");
         return material_number(doc,index,v,property,low,high,repairs,"Invalid surface number range");
     };
     auto s=std::make_shared<MaterialSurface>();bool used=false;
-    if(m.contains("normalTexture")){s->normal=surface_texture(m.at("normalTexture"),doc);used=true;
+    if(m.contains("normalTexture")){s->normal=surface_texture(m.at("normalTexture"),doc,avatar);used=true;
         const auto& n=m.at("normalTexture");if(n.contains("scale"))s->normal_scale=surface_number(n.at("scale"),"normalTexture.scale");}
     auto color=[&](const Json& value,std::array<float,3>& dest,bool legacy,const std::string& property){
         require(value.is_array()&&value.size()==(legacy?4u:3u),"Invalid surface color shape");
@@ -30,8 +30,8 @@ std::shared_ptr<const MaterialSurface> parse_surface(const Json& doc,std::size_t
     if(m.contains("extensions")&&m.at("extensions").contains("VRMC_materials_mtoon")){
         const auto& e=m.at("extensions").at("VRMC_materials_mtoon");
         require(e.is_object()&&e.at("specVersion")=="1.0","Unsupported surface MToon version");s->kind=SurfaceKind::MToon1;used=true;
-        if(e.contains("matcapTexture"))s->matcap=surface_texture(e.at("matcapTexture"),doc);
-        if(e.contains("rimMultiplyTexture"))s->rim=surface_texture(e.at("rimMultiplyTexture"),doc);
+        if(e.contains("matcapTexture"))s->matcap=surface_texture(e.at("matcapTexture"),doc,avatar);
+        if(e.contains("rimMultiplyTexture"))s->rim=surface_texture(e.at("rimMultiplyTexture"),doc,avatar);
         if(e.contains("matcapFactor"))color(e.at("matcapFactor"),s->matcap_factor,false,"VRMC_materials_mtoon.matcapFactor");
         if(e.contains("parametricRimColorFactor"))color(e.at("parametricRimColorFactor"),s->rim_color,false,"VRMC_materials_mtoon.parametricRimColorFactor");
         if(e.contains("rimLightingMixFactor"))s->rim_lighting_mix=surface_number(e.at("rimLightingMixFactor"),"VRMC_materials_mtoon.rimLightingMixFactor",0,1);
@@ -53,7 +53,7 @@ std::shared_ptr<const MaterialSurface> parse_surface(const Json& doc,std::size_t
                     if(vectors.contains("_RimColor"))color(vectors.at("_RimColor"),s->rim_color,true,"VRM.vectorProperties._RimColor");
                     auto binding=[&](const char* key,SurfaceTexture& t){if(!textures.contains(key))return;
                         const auto& v=textures.at(key);require(v.is_number_integer()&&!v.is_boolean(),"Invalid legacy surface texture type");
-                        if(v==Json(-1)){t=SurfaceTexture{};return;}t=surface_texture(Json{{"index",v}},doc);};
+                        if(v==Json(-1)){t=SurfaceTexture{};return;}t=surface_texture(Json{{"index",v}},doc,avatar);};
                     binding("_BumpMap",s->normal);binding("_SphereAdd",s->matcap);binding("_RimTexture",s->rim);
                     // UniVRM MToonCore samples normal/rim with _MainTex's UV,
                     // ignoring per-map ST. Stored legacy offsets are Unity UVs;

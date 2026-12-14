@@ -3,6 +3,7 @@
 #define VK_NO_PROTOTYPES
 #endif
 #include <vulkan/vulkan.h>
+#include "native_table_usage.hpp"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -24,16 +25,19 @@ inline bool same_native_sampler(const NativeSamplerToken& a,const NativeSamplerT
 class NativeSamplerMetadata {
 public:
     static constexpr std::size_t capacity=16384;
-    explicit NativeSamplerMetadata(std::size_t limit=capacity)noexcept
-        : limit_(limit),available_(limit&&limit<=capacity&&serial_!=0){}
+    explicit NativeSamplerMetadata(std::size_t limit=capacity,NativeTableLog log=nullptr)noexcept
+        : usage_{"samplers.samplers",limit},log_(log),available_(limit&&limit<=capacity&&serial_!=0){}
     NativeSamplerMetadata(const NativeSamplerMetadata&)=delete;
     NativeSamplerMetadata& operator=(const NativeSamplerMetadata&)=delete;
+    void log_table_peaks()const noexcept{usage_.log_peak(log_);}
     bool available()const noexcept{return available_;}
     void created(VkSampler handle,const VkSamplerCreateInfo& info)noexcept{
         try{samplers_.erase(handle);if(!available_||!handle)return;
             if(info.sType!=VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO||info.pNext||info.flags||info.compareEnable||info.unnormalizedCoordinates)return;
-            if(samplers_.size()>=limit_||next_==(std::numeric_limits<std::uint64_t>::max)()){disable();return;}
+            if(!usage_.has_room(samplers_.size(),log_))return;
+            if(next_==(std::numeric_limits<std::uint64_t>::max)()){disable();return;}
             samplers_.emplace(handle,NativeSamplerToken{handle,next_++,serial_});
+            usage_.observed(samplers_.size());
         }catch(...){disable();}
     }
     void destroyed(VkSampler handle)noexcept{samplers_.erase(handle);}
@@ -49,7 +53,8 @@ private:
         return 0;
     }
     void disable()noexcept{available_=false;samplers_.clear();}
-    std::size_t limit_;
+    NativeTableUsage usage_;
+    NativeTableLog log_;
     const std::uint64_t serial_=serial();
     bool available_=false;
     std::uint64_t next_=1;

@@ -1,4 +1,6 @@
 #include "native_clip_pipelines.hpp"
+#include "native_table_usage.hpp"
+#include "runtime_log.hpp"
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -132,6 +134,10 @@ struct NativeClipPipelines::Impl {
     bool shadow_probe_enabled=false;
     const char* disabled_cause="none";
     bool diagnostic_overflow=false;
+    static constexpr std::size_t shader_limit=4096,pipeline_limit=256;
+    NativeTableUsage layouts_usage{"clip.layouts",4096},pipeline_layouts_usage{"clip.pipeline-layouts",1024};
+    NativeTableUsage shaders_usage{"clip.shaders",shader_limit},shadow_shaders_usage{"clip.shadow-shaders",shader_limit};
+    NativeTableUsage pipelines_usage{"clip.pipelines",pipeline_limit},shadow_pipelines_usage{"clip.shadow-pipelines",pipeline_limit};
     Fact initialization;
     std::map<VkDescriptorSetLayout,Fact> layout_facts;
     std::map<VkPipelineLayout,LayoutFact> pipeline_layout_facts;
@@ -171,12 +177,12 @@ struct NativeClipPipelines::Impl {
     }
     void layout(VkDescriptorSetLayout original,const VkDescriptorSetLayoutCreateInfo& info){
         layouts.erase(original);layout_facts.erase(original);if(!enabled||!original)return;
-        if(layouts.size()>=4096){enabled=false;disabled_cause="layout-map-capacity";return;}
+        if(!layouts_usage.has_room(layouts.size(),log_event))return;
         Counts count;Fact fact;const bool accepted=metadata(info,count,fact);note(layout_facts,original,fact,4096);if(accepted)layouts.emplace(original,count);
     }
     void pipeline_layout(VkPipelineLayout original,const VkPipelineLayoutCreateInfo& info){
         pipeline_layouts.erase(original);pipeline_layout_facts.erase(original);if(!enabled||!original||!dsl)return;
-        if(pipeline_layouts.size()>=1024){enabled=false;disabled_cause="pipeline-layout-map-capacity";return;}
+        if(!pipeline_layouts_usage.has_room(pipeline_layouts.size(),log_event))return;
         LayoutFact fact;fact.own.reason=Reason::layout_shape;fact.own.flags=info.flags;
         if(info.sType!=VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO||info.flags||info.pNext||info.setLayoutCount!=5||!info.pSetLayouts||
            info.pushConstantRangeCount>32||(info.pushConstantRangeCount&&!info.pPushConstantRanges)){note(pipeline_layout_facts,original,fact,1024);return;}
@@ -207,8 +213,8 @@ struct NativeClipPipelines::Impl {
         if(patched.mesh&&!mesh_enabled)return;
         const bool shadow=patched.kind==NativeClipKind::shadow;
         auto& targets=shadow?shadow_shaders:shaders;
-        if(shadow&&targets.size()>=128)return;
-        if(!shadow&&targets.size()>=4096){enabled=false;disabled_cause="shader-map-capacity";return;}
+        auto& usage=shadow?shadow_shaders_usage:shaders_usage;
+        if(!usage.has_room(targets.size(),log_event))return;
         Fact fact;
         auto copy=info;copy.codeSize=patched.words.size()*4;copy.pCode=patched.words.data();auto owned=std::make_shared<Resource>(state);owned->kind=patched.kind;owned->mesh=patched.mesh;
         if(state->create([&]{fact.attempted=true;return fact.result=state->create_shader(state->device,&copy,nullptr,&owned->shader);})&&owned->shader){targets.emplace(original,std::move(owned));fact.reason=Reason::ready;}
@@ -220,8 +226,8 @@ struct NativeClipPipelines::Impl {
         if(info.stageCount==1&&!shadow_probe_enabled)return;
         const bool shadow=info.stageCount==1;
         auto& targets=shadow?shadow_pipelines:pipelines;
-        if(shadow&&targets.size()>=128)return;
-        if(!shadow&&targets.size()>=256){enabled=false;disabled_cause="pipeline-map-capacity";return;}
+        auto& usage=shadow?shadow_pipelines_usage:pipelines_usage;
+        if(!usage.has_room(targets.size(),log_event))return;
         PipelineFact fact;fact.original_layout=info.layout;fact.own.reason=Reason::graphics_shape;fact.own.flags=info.flags;
         const auto record=[&]()noexcept{note(pipeline_facts,original,fact,512);};
         if(info.sType!=VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO||info.flags||info.renderPass||info.subpass||!info.pNext||(info.stageCount!=1&&info.stageCount!=2)||!info.pStages){record();return;}
@@ -262,7 +268,7 @@ void NativeClipPipelines::pipeline_layout_destroyed(VkPipelineLayout h)noexcept{
 void NativeClipPipelines::shader_created(VkShaderModule h,const VkShaderModuleCreateInfo& i)noexcept{OBSERVE(impl_->shader(h,i))}
 void NativeClipPipelines::shader_destroyed(VkShaderModule h)noexcept{OBSERVE(impl_->shaders.erase(h);impl_->shadow_shaders.erase(h);impl_->shader_facts.erase(h))}
 void NativeClipPipelines::graphics_pipelines_created(std::uint32_t n,const VkGraphicsPipelineCreateInfo* info,const VkPipeline* out)noexcept{
-    OBSERVE(if(!info||!out||n>256){impl_->enabled=false;impl_->disabled_cause="graphics-batch-shape-or-capacity";impl_->pipelines.clear();return;}for(std::uint32_t i=0;i<n;++i)if(out[i])impl_->graphics(out[i],info[i]))
+    OBSERVE(if(n&&(!info||!out)){impl_->enabled=false;impl_->disabled_cause="graphics-batch-shape";impl_->pipelines.clear();impl_->shadow_pipelines.clear();return;}for(std::uint32_t i=0;i<n;++i)if(out[i])impl_->graphics(out[i],info[i]))
 }
 void NativeClipPipelines::pipeline_destroyed(VkPipeline h)noexcept{OBSERVE(impl_->pipelines.erase(h);impl_->shadow_pipelines.erase(h);impl_->pipeline_facts.erase(h))}
 #undef OBSERVE

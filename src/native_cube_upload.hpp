@@ -73,7 +73,6 @@ public:
     static constexpr std::size_t image_limit=128,command_limit=256;
     bool available()const noexcept{return available_;}
     bool tracks(VkImage h)const noexcept{return available_&&images_.find(h)!=images_.end();}
-    bool has_pending_fence(VkFence fence)const noexcept{for(const auto& i:images_)if(i.second.upload_fence==fence&&fence)return true;return false;}
     bool completion_pending()const noexcept{for(const auto& i:images_)if(i.second.upload_queue&&!i.second.upload_complete)return true;return false;}
     template<class F>void each_pending_fence(F f)const noexcept{for(const auto& i:images_)if(i.second.upload_fence&&!i.second.upload_complete)f(i.second.upload_fence);}
     void fence_created(VkFence f,const VkFenceCreateInfo* info)noexcept{

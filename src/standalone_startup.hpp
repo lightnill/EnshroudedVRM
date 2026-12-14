@@ -14,15 +14,15 @@ struct RuntimeStartupInput {
 struct RuntimePackageLease;
 struct RuntimeStartupContext {
     RuntimeStartupStatus status=RuntimeStartupStatus::Dormant;
-    std::string reason="unconfigured",version;
+    std::string reason="unconfigured",version,steam_build_warning;
     // Already verified during package admission; report identity needs no new read.
     std::string runtime_sha256;
     NativeOwnerImage owner{};
-    std::filesystem::path game_directory,mod_directory,runtime_directory,profile_path,catalog_path,avatars_directory;
+    std::filesystem::path game_directory,mod_directory,runtime_directory,shaders_directory,profile_path,catalog_path,avatars_directory;
     std::filesystem::path state_directory,log_path,capture_directory;
     SettingsImportResult imports{};
-    // Diagnostic eligibility comes from verified native owner input. It never
-    // admits hooks/services; only ready() grants that admission.
+    // A named game that fails PE verification can emit one startup line.
+    // This flag records actual PE verification; only ready() admits services.
     bool diagnostic_owner_verified=false,state_writable=false;
     std::size_t verified_files=0,hashed_bytes=0;
     std::uint64_t validation_microseconds=0;

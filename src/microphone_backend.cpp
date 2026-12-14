@@ -40,6 +40,20 @@ std::string device_id(IMMDevice* device){
     wchar_t* raw=nullptr;if(FAILED(device->GetId(&raw)))return {};
     struct Release {wchar_t* value;~Release(){CoTaskMemFree(value);}} release{raw};return utf8(raw);
 }
+std::shared_ptr<const MicrophoneDeviceList> capture_devices(IMMDeviceCollection* collection){
+    auto list=std::make_shared<MicrophoneDeviceList>();
+    if(!collection)return list;
+    UINT count=0;if(FAILED(collection->GetCount(&count)))return list;
+    for(UINT n=0;n<count;++n){Com<IMMDevice> device;if(FAILED(collection->Item(n,device.put())))continue;
+        auto id=device_id(device.value);if(id.empty()||id.size()>1024)continue;
+        std::string name="Microphone";Com<IPropertyStore> properties;
+        if(SUCCEEDED(device->OpenPropertyStore(STGM_READ,properties.put()))){PROPVARIANT value;PropVariantInit(&value);
+            if(SUCCEEDED(properties->GetValue(PKEY_Device_FriendlyName,&value))&&value.vt==VT_LPWSTR){auto label=utf8(value.pwszVal);if(!label.empty())name=std::move(label);}
+            PropVariantClear(&value);}
+        list->devices.push_back({std::move(id),std::move(name)});
+    }
+    list->available=true;return list;
+}
 class WasapiMicrophone final:public MicrophoneBackend {
     bool com_=false,started_=false;
     HRESULT error_=S_OK;
@@ -61,19 +75,9 @@ public:
     }
     ~WasapiMicrophone()override{close();enumerator_.reset();if(com_)CoUninitialize();}
     std::shared_ptr<const MicrophoneDeviceList> enumerate()override{
-        auto list=std::make_shared<MicrophoneDeviceList>();if(!enumerator_)return list;
-        Com<IMMDeviceCollection> collection;error_=enumerator_->EnumAudioEndpoints(eCapture,DEVICE_STATE_ACTIVE,collection.put());
-        if(FAILED(error_))return list;
-        UINT count=0;if(FAILED(collection->GetCount(&count)))return list;
-        for(UINT n=0;n<count&&n<64;++n){Com<IMMDevice> device;if(FAILED(collection->Item(n,device.put())))continue;
-            auto id=device_id(device.value);if(id.empty()||id.size()>1024)continue;
-            std::string name="Microphone";Com<IPropertyStore> properties;
-            if(SUCCEEDED(device->OpenPropertyStore(STGM_READ,properties.put()))){PROPVARIANT value;PropVariantInit(&value);
-                if(SUCCEEDED(properties->GetValue(PKEY_Device_FriendlyName,&value))&&value.vt==VT_LPWSTR){auto label=utf8(value.pwszVal);if(!label.empty())name=std::move(label);}
-                PropVariantClear(&value);}
-            list->devices.push_back({std::move(id),std::move(name)});
-        }
-        list->available=true;return list;
+        Com<IMMDeviceCollection> collection;
+        if(enumerator_)error_=enumerator_->EnumAudioEndpoints(eCapture,DEVICE_STATE_ACTIVE,collection.put());
+        return capture_devices(SUCCEEDED(error_)?collection.value:nullptr);
     }
     std::string default_device()override{
         if(!enumerator_)return {};

@@ -93,6 +93,11 @@ public:
     void pipeline_layout_created(VkPipelineLayout,const VkPipelineLayoutCreateInfo&)noexcept;
     void pipeline_layout_destroyed(VkPipelineLayout)noexcept;
     void command_begin(VkCommandBuffer,const VkCommandBufferBeginInfo&)noexcept;
+#if defined(EVRM_DEV_HELPER)||defined(EVRM_NATIVE_BACKEND_TESTING)
+    // Diagnostics only: what the forced two-player test judged in each phase, and the mix of the last owner read.
+    // Copies existing results; reads no game memory. Returns false without waiting when the backend is busy.
+    bool player_fallback_facts(DevFallbackFact&,std::uint64_t now_ms)const noexcept;
+#endif
     void allocated(const VkCommandBufferAllocateInfo&,const VkCommandBuffer*)noexcept;
     void command_reset(VkCommandBuffer)noexcept;
     void pool_reset(VkCommandPool)noexcept;

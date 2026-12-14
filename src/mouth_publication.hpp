@@ -3,9 +3,9 @@
 #include "mouth_deformation.hpp"
 #include "voice_stream.hpp"
 namespace evrm {
-inline void apply_native_mouth_weights(NativeAvatarPublication& publication,const MouthSnapshot& voice,float strength,bool gpu)noexcept {
+inline void apply_native_mouth_weights(NativeAvatarPublication& publication,const MouthSnapshot& voice,float strength)noexcept {
     publication.mouth_weights={};
-    if(!gpu||!voice.epoch||!voice.timestamp_us||(voice.activity!=VoiceActivity::Talking&&voice.activity!=VoiceActivity::Quiet)||
+    if(!voice.epoch||!voice.timestamp_us||(voice.activity!=VoiceActivity::Talking&&voice.activity!=VoiceActivity::Quiet)||
        !publication.skinning||!*publication.skinning||!publication.skinning->mouth_safe||!publication.skinning->asset->mouth)return;
     publication.mouth_weights=vrm::mouth_expression_weights(*publication.skinning->asset->mouth,voice.weights,strength);
 }

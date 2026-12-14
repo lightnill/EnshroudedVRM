@@ -68,24 +68,25 @@ struct OwnerReadBatches {
     const Plan& layout()const noexcept{return cached?*cached:transient;}
     static OwnerReadBatches prepare(const NativeOwnerMemory& memory,const NativeOwnerLimits& limits,
                                    std::size_t used_calls,std::size_t used_bytes,const std::vector<NativeOwnerGuard>& saved,
-                                   const Plan* cached,Bytes* workspace=nullptr)noexcept{
+                                   const Plan* cached,Bytes* workspace,const std::vector<std::size_t>* ordinals)noexcept{
         try{
-            if(saved.size()<64||saved.size()>16384||!memory.permit_read_ahead(0,0)||used_calls>limits.max_calls||used_bytes>limits.max_bytes)return {};
+            const auto count=ordinals?ordinals->size():saved.size();
+            if(count<2||saved.size()>16384||!memory.permit_read_ahead(0,0)||used_calls>limits.max_calls||used_bytes>limits.max_bytes)return {};
             const auto available_calls=limits.max_calls-used_calls,available_bytes=limits.max_bytes-used_bytes;
-            if(saved.size()>available_calls)return {};
+            if(count>available_calls)return {};
             OwnerReadBatches batches;batches.cached=cached;
             if(!cached){
-                std::vector<Plan::Request> ordered;ordered.reserve(saved.size());
-                for(std::size_t i=0;i<saved.size();++i)ordered.push_back({saved[i].address,i});
+                std::vector<Plan::Request> ordered;ordered.reserve(count);
+                for(std::size_t i=0;i<count;++i){const auto ordinal=ordinals?(*ordinals)[i]:i;ordered.push_back({saved[ordinal].address,ordinal});}
                 std::sort(ordered.begin(),ordered.end(),[](const auto& a,const auto& b){return a.address<b.address;});
                 batches.transient=Plan::prepare(saved,limits.max_read,ordered);
             }
             const auto& plan=batches.layout();
             // Current permission and remaining budgets are never cached. Reserve
             // every exact fallback, even after a failed optional wider read.
-            if(!plan.valid||plan.groups.empty()||plan.exact_bytes>available_bytes||plan.groups.size()>available_calls-saved.size()||
+            if(!plan.valid||plan.groups.empty()||plan.exact_bytes>available_bytes||plan.groups.size()>available_calls-count||
                plan.data_bytes>available_bytes-plan.exact_bytes||
-               !memory.permit_read_ahead(saved.size()+plan.groups.size(),plan.exact_bytes+plan.data_bytes))return {};
+               !memory.permit_read_ahead(count+plan.groups.size(),plan.exact_bytes+plan.data_bytes))return {};
             // Success/failure states are new on every pass. Reusing initialized
             // allocation space avoids repeated commit/zero/copy overhead, but
             // no byte is consumed until that group is fully read in THIS pass.
@@ -138,19 +139,25 @@ struct Reader {
         return result;
     }
     template<class T=U> T scalar(U address){return get<T>(span(address,sizeof(T)),0);}
-    void verify(const NativeOwnerGuards& saved){verify(saved.view(),saved.read_batch_plan(limits.max_read));}
-    void verify(const std::vector<NativeOwnerGuard>& saved,const NativeOwnerReadBatchPlan* plan=nullptr){
-        std::size_t ordinal=0;if(stats)stats->guard_total=saved.size();
-        // Every retained range still compares in its original order. Batched
-        // bytes are freshly read in this pass. Optional retained allocation
-        // carries no success state or ownership acceptance across calls.
-        Bytes current(limits.max_read);
-        auto batches=OwnerReadBatches::prepare(memory,limits,calls,bytes,saved,plan,read_scratch);
+    void capture_only_since(std::size_t first){
+        for(auto i=first;i<guards.size();++i)guards[i].capture_only=true;
+    }
+    void verify(const NativeOwnerGuards& saved,bool submission=false){
+        verify(saved.view(),saved.read_batch_plan(limits.max_read,submission),submission?saved.submission_ordinals():nullptr);
+    }
+    void verify(const std::vector<NativeOwnerGuard>& saved,const NativeOwnerReadBatchPlan* plan=nullptr,
+                const std::vector<std::size_t>* ordinals=nullptr){
+        if(stats)stats->guard_total=saved.size();
+        const auto count=ordinals?ordinals->size():saved.size();
+        std::uint8_t small[512];Bytes large;
+        auto batches=OwnerReadBatches::prepare(memory,limits,calls,bytes,saved,plan,read_scratch,ordinals);
         const auto& layout=batches.layout();
-        for(const auto& g:saved){if(stats)stats->guard_ordinal=ordinal;location(Location::validation);
+        for(std::size_t i=0;i<count;++i){
+            const auto ordinal=ordinals?(*ordinals)[i]:i;const auto& g=saved[ordinal];
+            if(stats)stats->guard_ordinal=ordinal;location(Location::validation);
             need(!g.bytes.empty()&&g.bytes.size()<=limits.max_read,"invalid owned guard");
             if(stats){stats->guard_capture_phase=g.capture_phase;stats->guard_span_bytes=g.bytes.size();stats->guard_difference_offset=0;}
-            bool from_batch=false;
+            const std::uint8_t* current=nullptr;
             const auto group=layout.lookup.empty()?NativeOwnerReadBatchPlan::absent:layout.lookup[ordinal];
             if(group!=NativeOwnerReadBatchPlan::absent){const auto& batch=layout.groups[group];auto& state=batches.states[group];
                 if(!state){
@@ -158,20 +165,31 @@ struct Reader {
                     if(!readable)check(Location::postcheck);
                     state=readable?1:2;
                 }
-                if(state==1){check();std::memcpy(current.data(),batches.pointer()+batch.offset+std::size_t(g.address-batch.address),g.bytes.size());check(Location::postcheck);from_batch=true;}
+                if(state==1){
+                    if((i&63)==63)check();
+                    current=batches.pointer()+batch.offset+std::size_t(g.address-batch.address);
+                }
             }
-            if(!from_batch)read(g.address,current.data(),g.bytes.size());
+            if(!current){
+                // Never use even a partial result from a failed wide read.
+                auto* exact=small;
+                if(g.bytes.size()>sizeof small){
+                    if(large.size()<g.bytes.size())large.resize(g.bytes.size());
+                    exact=large.data();
+                }
+                read(g.address,exact,g.bytes.size());current=exact;
+            }
             location(Location::compare);
-            if(std::memcmp(current.data(),g.bytes.data(),g.bytes.size())!=0){
+            if(std::memcmp(current,g.bytes.data(),g.bytes.size())!=0){
                 if(stats){std::size_t at=0;while(at<g.bytes.size()&&current[at]==g.bytes[at])++at;stats->guard_difference_offset=at;}
                 need(false,"owner guard changed");
             }
-            location(Location::validation);++ordinal;}
-        if(stats)stats->guard_ordinal=ordinal;
+            location(Location::validation);}
+        if(stats)stats->guard_ordinal=saved.size();
         check(Location::finalcheck);location(Location::none);
     }
 };
-bool image_identity(const NativeOwnerImage& image){return range(image.base,image.size)&&image.size==p::image_size&&image.timestamp==p::image_timestamp&&image.steam_build_id==p::steam_build_id;}
+bool image_identity(const NativeOwnerImage& image){return range(image.base,image.size)&&image.size==p::image_size&&image.timestamp==p::image_timestamp;}
 struct Image {
     Reader& m;const NativeOwnerImage& image;
     std::vector<std::pair<U,U>> executable;
@@ -179,6 +197,7 @@ struct Image {
     bool code(U address)const{for(auto r:executable)if(r.first<=address&&address<r.second)return true;return false;}
     Image(Reader& r,const NativeOwnerImage& i,const NativeOwnerCachePrefix& verified):m(r),image(i),executable(verified.executable){}
     Image(Reader& r,const NativeOwnerImage& i):m(r),image(i){
+        const auto first=m.guards.size();
         need(image_identity(image),"unsupported Steam build/timestamp/image size");auto dos=m.span(image.base,64);need(dos[0]=='M'&&dos[1]=='Z',"DOS header mismatch");
         U nt=add(image.base,get<std::uint32_t>(dos,0x3C));need(inside(nt,24),"PE header outside image");auto pe=m.span(nt,24);need(get<std::uint32_t>(pe,0)==0x4550&&get<std::uint16_t>(pe,4)==0x8664,"PE signature/machine mismatch");
         U count=get<std::uint16_t>(pe,6),optional=get<std::uint16_t>(pe,20);need(count&&count<=96&&optional>=64&&optional<=512&&inside(add(nt,24),optional),"invalid PE dimensions");auto opt=m.span(add(nt,24),optional);
@@ -186,6 +205,7 @@ struct Image {
         U table=add(nt,24+optional);need(inside(table,mul(count,40)),"PE sections outside image");auto sections=m.span(table,count*40);
         for(U index=0;index<count;++index){U size=get<std::uint32_t>(sections,index*40+8),rva=get<std::uint32_t>(sections,index*40+12);need(inside(add(image.base,rva),size),"PE section range outside image");if(get<std::uint32_t>(sections,index*40+36)&0x20000000){need(size>0,"empty executable section");executable.push_back({image.base+rva,image.base+rva+size});}}
         need(!executable.empty(),"no executable image section");
+        m.capture_only_since(first);
     }
     std::string text(U pointer,U length,U bound,bool module_owned){
         need(length&&length<=bound&&(!module_owned||inside(pointer,length)),"name outside image or length bound");auto data=m.span(pointer,length);if(data.back()==0)data.pop_back();need(!data.empty(),"empty full name");
@@ -195,9 +215,19 @@ struct Image {
 };
 using Descriptor=NativeOwnerCachePrefix::Descriptor;
 using Registration=NativeOwnerCachePrefix::Registration;
+// Every storage selectable by entity_equipment must keep its registry row live.
+enum class Storage { input, equipment, state, count };
+constexpr const char* consumed_storage[]={
+    "keen::ecs::ClientPlayerInput","keen::ecs::RenderEquipment","keen::ecs::PlayerState"
+};
+static_assert(std::size(consumed_storage)==static_cast<unsigned>(Storage::count));
+constexpr const char* storage_name(Storage id){return consumed_storage[static_cast<unsigned>(id)];}
 std::vector<Registration> registry(Reader& m,Image& image,U address){
     const U records=m.scalar(address+8),count=m.scalar(address+16),capacity=m.scalar(address+24);need(count&&count<=1024&&count<=capacity&&capacity<=4096,"invalid component registry dimensions");
-    auto array=[&](U offset,U stride){U pointer=m.scalar(address+offset);need(m.scalar(address+offset+8)==count,"parallel registry count mismatch");return m.span(pointer,mul(count,stride));};
+    auto array=[&](U offset,U stride){
+        U pointer=m.scalar(address+offset);need(m.scalar(address+offset+8)==count,"parallel registry count mismatch");
+        const auto first=m.guards.size();auto data=m.span(pointer,mul(count,stride));m.capture_only_since(first);return data;
+    };
     auto sizes=array(232,2),types=array(256,8),callbacks=array(280,40);std::map<U,Descriptor> descriptors;
     auto descriptor=[&](U pointer){
         if(!pointer) { return Descriptor{}; }
@@ -211,8 +241,14 @@ std::vector<Registration> registry(Reader& m,Image& image,U address){
     std::set<std::string> names,runtime_names;std::set<std::uint32_t> hashes;std::vector<Registration> result;
     for(U index=0;index<count;++index){
         // Only the identity prefix is retained. Model/animation/input payloads are never traversed.
-        auto row=m.span(add(records,mul(index,256)),88);std::string name=image.text(get<U>(row,16),get<U>(row,24),512,true);auto hash=get<std::uint32_t>(row,32),packed=get<std::uint32_t>(row,56);U storage_pointer=get<U>(row,40),config_pointer=get<U>(row,48);
+        const auto first=m.guards.size();auto row=m.span(add(records,mul(index,256)),88);
+        const auto reflection=m.guards.size();
+        std::string name=image.text(get<U>(row,16),get<U>(row,24),512,true);auto hash=get<std::uint32_t>(row,32),packed=get<std::uint32_t>(row,56);U storage_pointer=get<U>(row,40),config_pointer=get<U>(row,48);
         auto storage=descriptor(storage_pointer),configuration=descriptor(config_pointer);const auto& identity=config_pointer?configuration:storage;
+        // Select by runtime storage just like entity_equipment, even if the
+        // configuration name differs. Keep every chunk of the selected row.
+        const bool consumed=std::find(std::begin(consumed_storage),std::end(consumed_storage),storage.name)!=std::end(consumed_storage);
+        m.capture_only_since(consumed?reflection:first);
         need(name.compare(0,11,"keen::ecs::")==0&&names.insert(name).second&&hashes.insert(hash).second&&hash==fnv(name)&&identity.name==name&&identity.hash==hash,"ambiguous registration identity");
         auto size=packed&0xFFFF;need(size==storage.size&&size==get<std::uint16_t>(sizes,index*2)&&storage_pointer==get<U>(types,index*8),"parallel storage identity/size mismatch");if(storage_pointer)need(runtime_names.insert(storage.name).second,"duplicate runtime storage type");
         for(unsigned slot=0;slot<4;++slot){U callback=get<U>(callbacks,index*40+slot*8);need(!callback||image.code(callback),"component callback outside executable image");}
@@ -227,8 +263,8 @@ void owners(Reader& m,const NativeOwnerImage& image,NativeOwnerCandidate& c){
     c.registry=add(c.execution,e::executionRegistryOwnerOffset);c.entity_manager=add(c.execution,e::executionEntityManagerOffset);need(m.scalar(c.entity_manager+e::entityManagerOwnerOffset)==c.registry,"entity manager registry owner mismatch");
 }
 Bytes entity_equipment(Reader& m,const std::vector<Registration>& registrations,NativeOwnerCandidate& c,bool allow_absent=false,bool* absent=nullptr){
-    auto selected=[&](const char* name)->const Registration&{auto it=std::find_if(registrations.begin(),registrations.end(),[&](const auto& r){return r.storage.name==name;});need(it!=registrations.end()&&it->storage.structure,"selected reflected runtime struct missing");return *it;};
-    const auto& input=selected("keen::ecs::ClientPlayerInput");const auto& equipment=selected("keen::ecs::RenderEquipment");need(input.size==1544&&equipment.size==788,"selected registration size mismatch");c.input_registration=input.index;c.equipment_registration=equipment.index;
+    auto selected=[&](Storage id)->const Registration&{const auto name=storage_name(id);auto it=std::find_if(registrations.begin(),registrations.end(),[&](const auto& r){return r.storage.name==name;});need(it!=registrations.end()&&it->storage.structure,"selected reflected runtime struct missing");return *it;};
+    const auto& input=selected(Storage::input);const auto& equipment=selected(Storage::equipment);need(input.size==1544&&equipment.size==788,"selected registration size mismatch");c.input_registration=input.index;c.equipment_registration=equipment.index;
     U capacity=m.scalar(c.entity_manager+e::entityManagerCount);need(capacity&&capacity<=e::maximumEntities&&!(capacity&(capacity-1)),"invalid entity table capacity");U table=m.scalar(c.entity_manager+e::entityManagerTable),occupancy=m.scalar(c.entity_manager+e::entityManagerOccupancy),keys=m.scalar(c.entity_manager+e::entityManagerKeys);
     need(range(table,mul(capacity,8))&&range(keys,mul(capacity,4))&&range(occupancy,((capacity+63)/64)*8),"invalid entity map ranges");
     // The original local-player predicate3bb660 compares the entity ID with
@@ -249,7 +285,7 @@ Bytes entity_equipment(Reader& m,const std::vector<Registration>& registrations,
     need(range(c.entity_layout,1)&&range(c.entity_storage,1)&&c.entity_row<=1u<<24,"invalid selected entity layout/storage/row");
     const U bit_size=((registrations.size()+63)/64)*8;need(bit_size<=e::componentOffsets&&registrations.size()*2<=e::componentStrides-e::componentOffsets,"component layout arrays overlap");
     const auto presence=m.span(c.entity_layout,bit_size);need((presence[input.index/8]>>(input.index%8))&1,"local selector entity has no ClientPlayerInput");
-    if(c.account){const auto& state=selected("keen::ecs::PlayerState");need(state.size==104&&((presence[state.index/8]>>(state.index%8))&1),"selected actor has no PlayerState");
+    if(c.account){const auto& state=selected(Storage::state);need(state.size==104&&((presence[state.index/8]>>(state.index%8))&1),"selected actor has no PlayerState");
         const U offset=m.scalar<std::uint16_t>(add(c.entity_layout,e::componentOffsets+state.index*2)),stride=m.scalar<std::uint16_t>(add(c.entity_layout,e::componentStrides+state.index*2));
         need(stride==104&&range(add(add(c.entity_storage,offset),mul(c.entity_row,stride)),stride),"selected PlayerState stride/address mismatch");}
     m.phase(Phase::equipment);
@@ -269,8 +305,13 @@ void service_owners(Reader& m,Image& image,NativeOwnerCandidate& candidate,bool 
     auto occupancy=m.span(bits,((capacity+63)/64)*8),keydata=m.span(keys,capacity*4),valuedata=m.span(values,capacity*2);auto bit=[&](U index){return (occupancy[index/8]>>(index%8))&1;};U population=0;for(U i=0;i<occupancy.size()*8;++i){if(i>=capacity)need(!bit(i),"service occupancy exceeds capacity");else population+=bit(i);}need(population==used,"service occupancy/count disagreement");
     std::vector<std::uint32_t> hashes;std::set<std::string> names;std::set<std::uint32_t> unique_hashes;
     const char* required[]={"RenderScene","LocalPlayerData","BasicPlayerInfos"};U selected[3]={},resolved[3]={};unsigned selected_count=0;const unsigned required_count=players?3:2;
-    for(U index=0;index<count;++index){U record=add(rows,mul(index,s::recordStride));auto view=m.span(record,16);std::string name=image.text(get<U>(view,0),get<U>(view,8),128,false);auto hash=m.scalar<std::uint32_t>(add(record,s::recordHashOffset));need(hash==fnv(name)&&names.insert(name).second&&unique_hashes.insert(hash).second,"duplicate service name/hash or hash mismatch");hashes.push_back(hash);
-        for(unsigned i=0;i<required_count;++i)if(name==required[i]){selected[i]=index;++selected_count;}}
+    for(U index=0;index<count;++index){
+        const auto first=m.guards.size();U record=add(rows,mul(index,s::recordStride));auto view=m.span(record,16);
+        std::string name=image.text(get<U>(view,0),get<U>(view,8),128,false);auto hash=m.scalar<std::uint32_t>(add(record,s::recordHashOffset));need(hash==fnv(name)&&names.insert(name).second&&unique_hashes.insert(hash).second,"duplicate service name/hash or hash mismatch");hashes.push_back(hash);
+        const auto before=selected_count;
+        for(unsigned i=0;i<required_count;++i)if(name==required[i]){selected[i]=index;++selected_count;}
+        if(before==selected_count)m.capture_only_since(first);
+    }
     need(selected_count==required_count,"required owner service missing or ambiguous");std::set<U> seen_indices;std::set<std::uint32_t> seen_keys;
     for(U slot=0;slot<capacity;++slot)if(bit(slot)){U index=get<std::uint16_t>(valuedata,slot*2);auto hash=get<std::uint32_t>(keydata,slot*4);need(index<count&&seen_indices.insert(index).second&&seen_keys.insert(hash).second&&hashes[index]==hash,"service map record disagreement");}
     for(unsigned i=0;i<required_count;++i){U slot=fnv(required[i])&(capacity-1);bool found=false;
@@ -284,27 +325,47 @@ void service_owners(Reader& m,Image& image,NativeOwnerCandidate& candidate,bool 
         {0x1e3ceb0,0x38dd30,"render_equipment_models_ag2",equipment_services,5,1,5,0},
         {0x1e3c7c0,0x38d770,"local_player_hide",hide_services,2,0,1,1},
         {0x1e3ca10,0x38d8d0,"local_player_ui_render_setup",ui_services,4,1,2,1}};
+    static_assert(std::size(contracts)==std::tuple_size_v<NativeOwnerSystemObservations>);
+    const auto metadata=m.guards.size();
     for(const auto& contract:contracts){const U descriptor=add(image.image.base,contract.descriptor),function=add(image.image.base,contract.function);
         need(image.inside(descriptor,0xC0)&&image.code(function),"system metadata/function outside pinned image");const auto desc=m.span(descriptor,0xC0);
         need(image.text(get<U>(desc,0),get<U>(desc,8),128,true)==contract.name&&get<U>(desc,16)==function,"original system full name/function mismatch");
         for(unsigned access=0;access<2;++access){const U offset=access?0xB0:0x98,pointer=get<U>(desc,offset),length=get<U>(desc,offset+8);need(length==(access?contract.writes:contract.reads)&&bool(pointer)==bool(length),"original system service array mismatch");if(!length)continue;
             need(image.inside(pointer,length*16),"original system service names outside image");const auto views=m.span(pointer,length*16);for(U i=0;i<length;++i)need(image.text(get<U>(views,i*16),get<U>(views,i*16+8),128,true)==contract.names[(access?contract.reads:0)+i],"original system service ordinal mismatch");}}
-    const U systems=m.scalar<std::uint16_t>(add(registry_address,s::systemCountOffset));need(systems&&systems<=s::maximumSystems,"invalid system count");U system_rows[3]={};
-    for(U index=0;index<systems;++index){const U address=add(add(registry_address,s::systemsOffset),mul(index,s::systemStride)),descriptor=m.scalar(address);
-        for(unsigned i=0;i<3;++i)if(descriptor==add(image.image.base,contracts[i].descriptor)){need(!system_rows[i],"original owner system ambiguous");system_rows[i]=address;}}
-    for(unsigned i=0;i<3;++i){const auto& contract=contracts[i];const U row=system_rows[i];need(row,"original owner system missing");need(m.scalar(add(row,0x28))==add(image.image.base,contract.function),"system function mismatch");
+    m.capture_only_since(metadata);
+    const U systems=m.scalar<std::uint16_t>(add(registry_address,s::systemCountOffset));need(systems&&systems<=s::maximumSystems,"invalid system count");U system_rows[std::size(contracts)]={};
+    for(U index=0;index<systems;++index){
+        const auto first=m.guards.size();const U address=add(add(registry_address,s::systemsOffset),mul(index,s::systemStride)),descriptor=m.scalar(address);
+        bool consumed=false;
+        for(unsigned i=0;i<std::size(contracts);++i)if(descriptor==add(image.image.base,contracts[i].descriptor)){need(!system_rows[i],"original owner system ambiguous");system_rows[i]=address;consumed=true;}
+        if(!consumed)m.capture_only_since(first);
+    }
+    for(unsigned i=0;i<std::size(contracts);++i){
+        const auto& contract=contracts[i];const U row=system_rows[i];need(row,"original owner system missing");
+        // An observer can wrap the live entry. Keep every byte guarded so a
+        // wrap or unwrap requires a new proof against the pinned descriptor.
+        m.phase(Phase::system_function);
+        const U live_fn=m.scalar(add(row,0x28));
+        if(live_fn!=add(image.image.base,contract.function)&&m.limits.system_observations)
+            (*m.limits.system_observations)[i]={contract.name,contract.function,live_fn};
+        need(live_fn,"system function missing");
+        m.phase(Phase::services);
         need(m.scalar<std::uint8_t>(add(row,s::systemNormalCountOffset))==contract.reads+contract.writes&&m.scalar<std::uint8_t>(add(row,s::systemAlternateCountOffset))==contract.reads+contract.writes,"system service counts mismatch");
         for(U bindings:{s::systemNormalBindingsOffset,s::systemAlternateBindingsOffset})need(m.scalar(add(row,bindings+contract.ordinal*8))==resolved[contract.owner],"original owner service binding mismatch");}
     constexpr std::uint8_t predicate[]={0x39,0x4a,0x04,0x0f,0x94,0xc0,0xc3};const U predicate_address=add(image.image.base,0x3c0aa0);need(image.code(predicate_address),"local predicate outside code");
+    const auto predicate_first=m.guards.size();
     const auto code=m.span(predicate_address,sizeof predicate);need(std::memcmp(code.data(),predicate,sizeof predicate)==0,"original local predicate mismatch");
+    m.capture_only_since(predicate_first);
     candidate.render_scene=resolved[0];candidate.local_player_data=resolved[1];
     if(players){
         candidate.player_infos=resolved[2];need(range(candidate.player_infos,16*160),"player info service range invalid");
         // Both original RenderEquipment and local UI systems bind this same named service at ordinal zero.
         for(unsigned i:{0u,2u})for(U bindings:{s::systemNormalBindingsOffset,s::systemAlternateBindingsOffset})
             need(m.scalar(add(system_rows[i],bindings))==candidate.player_infos,"original player info service binding mismatch");
+        const auto pins=m.guards.size();
         for(const auto& pin:p::playerIdentity::code){const U at=add(image.image.base,pin.rva);need(image.code(at)&&image.inside(at,pin.size),"player identity code outside image");
             const auto bytes=m.span(at,pin.size);need(std::memcmp(bytes.data(),pin.bytes,pin.size)==0,"original player identity code mismatch");}
+        m.capture_only_since(pins);
     }
 }
 void model_allocation(Reader& m,Image& image,const std::vector<std::uint32_t>& handles_input,NativeOwnerCandidate& c,bool context_only=false){
@@ -406,7 +467,7 @@ bool same_native_menu_owner(const NativeMenuOwnerCandidate& a,const NativeMenuOw
             a.preview.models[i].record!=b.preview.models[i].record)return false;
     }
     return !a.guards.empty()&&!b.guards.empty()&&a.image.base==b.image.base&&a.image.size==b.image.size&&
-        a.image.timestamp==b.image.timestamp&&a.image.steam_build_id==b.image.steam_build_id&&a.image.sha256==b.image.sha256&&a.root==b.root&&a.client==b.client&&
+        a.image.timestamp==b.image.timestamp&&a.image.sha256==b.image.sha256&&a.root==b.root&&a.client==b.client&&
         a.controller==b.controller&&a.scene_owner==b.scene_owner&&a.scene_entries==b.scene_entries&&a.scene_capacity==b.scene_capacity;
 }
 namespace {
@@ -468,8 +529,8 @@ void player_candidate_metadata(const NativeOwnerCandidate& c){
     const U table=guarded_value<U>(c,add(c.entity_manager,e::entityManagerTable)),keys=guarded_value<U>(c,add(c.entity_manager,e::entityManagerKeys));
     need(guarded_value<U>(c,add(table,U(c.entity_slot)*8))==c.entity&&guarded_value<std::uint32_t>(c,add(keys,U(c.entity_slot)*4))==c.entity_id,"player entity hash slot metadata mismatch");
     const auto registrations=guarded_value<U>(c,add(c.registry,8));
-    need(guarded_value<std::uint32_t>(c,add(registrations,U(c.input_registration)*256+32))==fnv("keen::ecs::ClientPlayerInput")&&
-        guarded_value<std::uint32_t>(c,add(registrations,U(c.equipment_registration)*256+32))==fnv("keen::ecs::RenderEquipment"),"player component registration metadata mismatch");
+    need(guarded_value<std::uint32_t>(c,add(registrations,U(c.input_registration)*256+32))==fnv(storage_name(Storage::input))&&
+        guarded_value<std::uint32_t>(c,add(registrations,U(c.equipment_registration)*256+32))==fnv(storage_name(Storage::equipment)),"player component registration metadata mismatch");
     const auto offset=guarded_value<std::uint16_t>(c,add(c.entity_layout,e::componentOffsets+U(c.equipment_registration)*2));
     const auto stride=guarded_value<std::uint16_t>(c,add(c.entity_layout,e::componentStrides+U(c.equipment_registration)*2));
     need(stride==788&&c.equipment==add(add(c.entity_storage,offset),mul(c.entity_row,stride)),"player equipment metadata mismatch");
@@ -487,9 +548,8 @@ void player_candidate_metadata(const NativeOwnerCandidate& c){
         model.record==add(records,mul(model.index,432))&&guarded_value<std::uint8_t>(c,add(generations,model.index))==model.generation&&
         slots.insert(model.equipment_slot).second&&indices.insert(model.index).second,"player model metadata disagrees with consumed equipment");}
 }
-}
-bool revalidate_native_owner(const NativeOwnerMemory& memory,NativeOwnerCandidate& candidate,std::string& why,const NativeOwnerLimits& limits,NativeOwnerObservationStats* stats)noexcept{
-    if(stats){*stats={};stats->phase=Phase::submission_verify;stats->failure_location=Location::validation;stats->guard_total=candidate.guards.size();}
+bool verify_owner(const NativeOwnerMemory& memory,NativeOwnerCandidate& candidate,std::string& why,const NativeOwnerLimits& limits,NativeOwnerObservationStats* stats,Phase phase)noexcept{
+    if(stats){*stats={};stats->phase=phase;stats->failure_location=Location::validation;stats->guard_total=candidate.guards.size();}
     why.clear();try{need(image_identity(candidate.image)&&candidate.native_buffer&&candidate.native_buffer_bytes&&candidate.entity&&candidate.entity_id&&!candidate.models.empty()&&candidate.models.size()<=24&&!candidate.guards.empty(),"invalid native owner candidate");
         auto bounded=limits;
         if(candidate.account||candidate.connection||candidate.player_infos||candidate.player_record){
@@ -498,8 +558,12 @@ bool revalidate_native_owner(const NativeOwnerMemory& memory,NativeOwnerCandidat
             need(now>=started&&now-started<bounded.max_milliseconds,"player owner metadata deadline exceeded");
             bounded.max_milliseconds-=now-started;
         }
-        Reader m(memory,bounded,stats);m.verify(candidate.guards);return true;
+        Reader m(memory,bounded,stats);m.verify(candidate.guards,phase==Phase::submission_verify);return true;
     }catch(const Rejected& failure){reason_set(why,failure.reason);}catch(...){if(stats)stats->failure_location=Location::internal;reason_set(why,"owner revalidation allocation/internal failure");}candidate={};return false;
+}
+}
+bool revalidate_native_owner(const NativeOwnerMemory& memory,NativeOwnerCandidate& candidate,std::string& why,const NativeOwnerLimits& limits,NativeOwnerObservationStats* stats)noexcept{
+    return verify_owner(memory,candidate,why,limits,stats,Phase::submission_verify);
 }
 namespace {
 // Both phases forward to the same read-only adapter. Reader's existing clock
@@ -533,7 +597,7 @@ struct OwnerCallBudget final:NativeOwnerMemory {
     }
 };
 bool same_owner_image(const NativeOwnerImage& a,const NativeOwnerImage& b) {
-    return a.base==b.base&&a.size==b.size&&a.timestamp==b.timestamp&&a.steam_build_id==b.steam_build_id&&a.sha256==b.sha256;
+    return a.base==b.base&&a.size==b.size&&a.timestamp==b.timestamp&&a.sha256==b.sha256;
 }
 }
 bool NativeOwnerCache::capture(const NativeOwnerMemory& memory,const NativeOwnerImage& image,NativeOwnerCandidate& out,
@@ -545,13 +609,12 @@ bool NativeOwnerCache::capture(const NativeOwnerMemory& memory,const NativeOwner
         if(source_!=&memory||!same_owner_image(identity,cached_.image))clear();
         if(!cached_.guards.empty()) {
             const auto previous=cached_;
-            accepted=revalidate_native_owner(budget,cached_,why,limits,&progress);hit=accepted;
-            if(!accepted&&budget.available()&&prefix_&&progress.phase==Phase::submission_verify&&
+            accepted=verify_owner(budget,cached_,why,limits,&progress,Phase::capture_verify);hit=accepted;
+            if(!accepted&&budget.available()&&prefix_&&progress.phase==Phase::capture_verify&&
                 progress.failure_location==Location::compare&&progress.guard_capture_phase==Phase::census&&
                 progress.guard_ordinal>=prefix_->guard_count){
                 resumed=true;accepted=capture_owner_after_verified_prefix(budget,previous,*prefix_,cached_,why,limits,&progress);
             }
-            progress.phase=Phase::capture_verify;
         }
         if(!accepted&&!resumed&&budget.available()) {
             clear();accepted=capture_owner_complete(budget,identity,cached_,why,limits,&progress,&prefix_);
@@ -583,6 +646,22 @@ void validate_player_targets(const std::vector<NativePlayerIdentity>& targets){
         locals+=t.local;need(locals<=1,"multiple requested local player associations");
     }
 }
+// A changed live entry invalidates the cached prefix. Rebuild once with the
+// same reader and remaining budget. All other failures propagate unchanged.
+bool reusable_player_prefix(Reader& m,const NativeOwnerGuards& guards){
+    m.phase(Phase::capture_verify);
+    try{m.verify(guards);return true;}
+    catch(const Rejected&){
+        if(!m.stats||m.stats->failure_location!=Location::compare||
+           m.stats->guard_capture_phase!=Phase::system_function)throw;
+        m.phase(Phase::image);
+        m.stats->guard_ordinal=0;
+        m.stats->guard_capture_phase=Phase::none;
+        m.stats->guard_span_bytes=0;
+        m.stats->guard_difference_offset=0;
+        return false;
+    }
+}
 enum class PlayerGroupMode { Identity, Strict, Available };
 bool capture_player_group(const NativeOwnerMemory& memory,const NativeOwnerImage& identity,NativePlayerRoster& out,
     std::vector<NativePlayerOwnerResult>& candidates,NativeOwnerGuards& proof,PlayerGroupMode mode,std::string& why,const NativeOwnerLimits& requested,NativeOwnerObservationStats* stats,
@@ -591,10 +670,13 @@ bool capture_player_group(const NativeOwnerMemory& memory,const NativeOwnerImage
     // A whole roster shares one Reader and one absolute 40ms work allowance.
     auto limits=requested;limits.max_milliseconds=std::min<U>(limits.max_milliseconds,40);
     try {
-        Reader m(memory,limits,stats);const bool reuse=source==&memory&&decoded&&!saved.guards.empty()&&same_owner_image(saved.image,image_identity_copy);
+        NativeOwnerObservationStats local_stats;
+        Reader m(memory,limits,stats?stats:&local_stats);
+        const bool reuse=source==&memory&&decoded&&!saved.guards.empty()&&same_owner_image(saved.image,image_identity_copy)&&
+            reusable_player_prefix(m,saved.guards);
         if(!reuse){saved={};decoded.reset();source=nullptr;}
         NativeOwnerCandidate prefix;
-        if(reuse){m.phase(Phase::capture_verify);m.verify(saved.guards);prefix=saved;m.guards.assign(saved.guards.begin(),saved.guards.end());}
+        if(reuse){prefix=saved;m.guards.assign(saved.guards.begin(),saved.guards.end());}
         else {
             prefix.image=image_identity_copy;Image image(m,prefix.image);m.phase(Phase::owners);owners(m,prefix.image,prefix);
             m.phase(Phase::registry);auto registrations=registry(m,image,prefix.registry);m.phase(Phase::services);service_owners(m,image,prefix,true);
@@ -723,7 +805,7 @@ struct IndependentOwnerReads final:NativeOwnerMemory {
 // generations and GPU resources belong to that actor's positive proof instead.
 Bytes player_exclusion_equipment(Reader& m,const std::vector<Registration>& registrations,PlayerExclusion& entry){
     auto& c=entry.owner;
-    const auto equipment=std::find_if(registrations.begin(),registrations.end(),[](const auto& r){return r.storage.name=="keen::ecs::RenderEquipment";});
+    const auto equipment=std::find_if(registrations.begin(),registrations.end(),[](const auto& r){return r.storage.name==storage_name(Storage::equipment);});
     need(equipment!=registrations.end()&&equipment->storage.structure&&equipment->size==788,"selected equipment registration missing");
     c.equipment_registration=equipment->index;
     const U capacity=m.scalar(c.entity_manager+e::entityManagerCount);
@@ -847,10 +929,11 @@ NativePlayerOwnerBatch NativeOwnerCache::capture_independent_players(const Nativ
     try{
         validate_player_targets(targets);auto limits=requested;limits.max_milliseconds=std::min<U>(limits.max_milliseconds,40);
         Reader shared(observed,limits,&shared_stats,&player_read_scratch_);
-        const bool reuse=player_source_==&memory&&player_decoded_&&!player_prefix_.guards.empty()&&same_owner_image(player_prefix_.image,identity);
+        const bool reuse=player_source_==&memory&&player_decoded_&&!player_prefix_.guards.empty()&&same_owner_image(player_prefix_.image,identity)&&
+            reusable_player_prefix(shared,player_prefix_.guards);
         if(!reuse){player_prefix_={};player_decoded_.reset();player_source_=nullptr;}
         NativeOwnerCandidate prefix;
-        if(reuse){shared.phase(Phase::capture_verify);shared.verify(player_prefix_.guards);prefix=player_prefix_;shared.guards.assign(prefix.guards.begin(),prefix.guards.end());}
+        if(reuse){prefix=player_prefix_;shared.guards.assign(prefix.guards.begin(),prefix.guards.end());}
         else{
             prefix.image=identity;Image loaded(shared,prefix.image);shared.phase(Phase::owners);owners(shared,prefix.image,prefix);
             shared.phase(Phase::registry);auto registrations=registry(shared,loaded,prefix.registry);shared.phase(Phase::services);service_owners(shared,loaded,prefix,true);
@@ -972,7 +1055,7 @@ bool revalidate_native_player_owners(const NativeOwnerMemory& memory,std::vector
         }
         auto limits=requested;limits.max_milliseconds=std::min<U>(limits.max_milliseconds,40);const U now=memory.work_milliseconds();
         need(now>=started&&now-started<limits.max_milliseconds,"player owner batch deadline exceeded");limits.max_milliseconds-=now-started;
-        Reader m(memory,limits,stats,read_workspace);m.phase(Phase::submission_verify);m.verify(first.guards);
+        Reader m(memory,limits,stats,read_workspace);m.phase(Phase::submission_verify);m.verify(first.guards,true);
         const U finished=memory.work_milliseconds();if(stats){stats->elapsed_milliseconds=finished>=started?finished-started:0;stats->clock_regressed=stats->clock_regressed||finished<started;}
         need(finished>=started&&finished-started<std::min<U>(requested.max_milliseconds,40),"player owner batch deadline exceeded");return true;
     }catch(const Rejected& error){reason_set(why,error.reason);}catch(...){if(stats)stats->failure_location=Location::internal;reason_set(why,"player owner batch revalidation unavailable");}

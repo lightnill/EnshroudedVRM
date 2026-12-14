@@ -5,7 +5,7 @@ struct BaseTextureUv {
     std::array<double,2> offset{0,0},scale{1,1};
     double rotation=0;
 };
-BaseTextureUv validate_base_texture_uv(const Json& texture) {
+BaseTextureUv validate_base_texture_uv(const Json& texture,Avatar* avatar=nullptr) {
     require(texture.is_object(),"Invalid base texture UV info");BaseTextureUv out;
     auto coordinate=[](const Json& value){
         require(value.is_number_integer()&&!value.is_boolean()&&(value.is_number_unsigned()||value.get<std::int64_t>()>=0),"Invalid base texture UV set integer");
@@ -17,7 +17,10 @@ BaseTextureUv validate_base_texture_uv(const Json& texture) {
     if(texture.contains("extensions")){
         const auto&extensions=texture.at("extensions");require(extensions.is_object(),"Invalid base texture UV extensions");
         for(const auto&extension:extensions.items()){
-            require(extension.key()=="KHR_texture_transform","Base texture requires unsupported UV extension");
+            if(extension.key()!="KHR_texture_transform"){
+                if(avatar)warn_once(*avatar,"Ignored optional texture-info extensions; using supported UV parameters.");
+                continue;
+            }
             const auto&transform=extension.value();require(transform.is_object(),"Invalid base texture UV transform object");
             for(const auto&item:transform.items()){
                 if(item.key()=="offset")out.offset=pair(item.value());

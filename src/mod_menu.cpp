@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 namespace evrm {
 namespace {
 #include "mod_menu_font.generated.inl"
@@ -247,11 +248,37 @@ bool draw_mod_menu(ModSettings& settings,const ModMenuStatus& status,bool& expan
         const bool models=ImGui::BeginCombo("##avatar-model",avatar.name.empty()?"Choose a VRM model":avatar.name.c_str());
         if(layout)layout->model=last_rect();
         if(models){
-            if(avatar.choices)for(std::size_t n=0;n<avatar.choices->size();++n){const auto& choice=(*avatar.choices)[n];ImGui::PushID(int(n));
-                if(ImGui::Selectable(choice.name.c_str(),choice.path==avatar.path)){emit(AvatarActionKind::SelectModel);if(action)action->path=choice.path;}
-                if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",choice.path.c_str());
-                if(layout&&n==1)layout->second_model=last_rect();
-                ImGui::PopID();}
+            if(avatar.choices){
+                const auto& choices=*avatar.choices;
+                auto selected=choices.end();
+                if(ImGui::IsWindowAppearing()&&!avatar.path.empty())
+                    selected=std::find_if(choices.begin(),choices.end(),[&](const auto& choice){return choice.path==avatar.path;});
+                const auto selected_index=static_cast<std::size_t>(selected-choices.begin());
+                // Clipper counts are signed; INT_MAX itself means an unknown length.
+                constexpr auto max_range=static_cast<std::size_t>(std::numeric_limits<int>::max()-1);
+                for(std::size_t first=0;first<choices.size();){
+                    const auto count=std::min(choices.size()-first,max_range);
+                    ImGui::PushID(static_cast<int>(first/max_range));
+                    ImGuiListClipper clipper;
+                    clipper.Begin(static_cast<int>(count),ImGui::GetTextLineHeightWithSpacing());
+                    if(selected_index>=first&&selected_index<first+count)
+                        clipper.IncludeItemByIndex(static_cast<int>(selected_index-first));
+                    while(clipper.Step())for(int row=clipper.DisplayStart;row<clipper.DisplayEnd;++row){
+                        const auto n=first+row;
+                        const auto& choice=choices[n];const bool active=choice.path==avatar.path;
+                        ImGui::PushID(row);
+                        if(ImGui::Selectable(choice.name.c_str(),active,0,{0,ImGui::GetTextLineHeight()})){
+                            emit(AvatarActionKind::SelectModel);if(action)action->path=choice.path;
+                        }
+                        if(active)ImGui::SetItemDefaultFocus();
+                        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",choice.path.c_str());
+                        if(layout&&n==1)layout->second_model=last_rect();
+                        ImGui::PopID();
+                    }
+                    ImGui::PopID();
+                    first+=count;
+                }
+            }
             ImGui::EndCombo();
         }
         if(inner>=160)ImGui::SameLine();

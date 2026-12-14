@@ -78,6 +78,7 @@ private:
     std::mutex mutex_;
     std::array<Pool, max_pools> pools_{};
     std::array<Command, max_commands> commands_{};
+    bool pool_limit_logged_ = false, command_limit_logged_ = false, allocation_limit_logged_ = false;
     Pool* find_pool(VkCommandPool) noexcept;
     Command* find_command(VkCommandBuffer) noexcept;
     static void reset_recording(Command&) noexcept;

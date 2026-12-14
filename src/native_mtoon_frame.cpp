@@ -170,7 +170,15 @@ NativeMToonFrame::NativeMToonFrame(std::shared_ptr<NativeMToonFramePool::Impl> p
         if(inputs[n].forward_actor){o.forward=aligned(cursor,alignment);cursor=o.forward+96;o.forward_uniform=aligned(cursor,alignment);cursor=o.forward_uniform+96;
             o.forward_control=aligned(cursor,alignment);cursor=o.forward_control+32;o.forward_shade=aligned(cursor,alignment);cursor=o.forward_shade+64;}}
     unsigned observation_samples=0;VkDeviceSize observation_offset=0,observation_bytes=0;
+#ifdef EVRM_DEV_HELPER
+    const auto numeric_layout=mtoon_numeric_layout(unsigned(inputs.size()),numeric.enabled);
+    if(numeric.enabled){
+        require(collect_observations&&bool(numeric_layout),"numeric capture requires bounded observation storage");
+        for(const auto& probe:numeric.probes)require(probe.x<=65535&&probe.y<=65535&&probe.radius>0&&probe.radius<=64&&probe.id>0&&probe.id<=16,"numeric probe shape");
+    }
+#else
     (void)numeric;const MToonNumericLayout numeric_layout{};
+#endif
     if(collect_observations){
         observation_samples=Impl::observation_side*Impl::observation_side+(outline_count?Impl::outline_observation_side*Impl::outline_observation_side:0u);
         observation_offset=aligned(cursor,16);observation_bytes=32+VkDeviceSize(inputs.size()+outline_count)*32+observation_samples*20+(forward_count?1328:0);
@@ -296,6 +304,23 @@ bool NativeMToonFrame::initialize(VkCommandBuffer command)noexcept{
         const std::array<std::uint32_t,4> packets{0x4d544650u,p.generation,p.forward_layout.capacity,0};
         d.vkCmdUpdateBuffer(command,p.bank->buffers[1],p.forward_packet_offset,16,packets.data());
     }
+#ifdef EVRM_DEV_HELPER
+    if(p.numeric_layout){
+        std::array<std::uint32_t,MToonNumeric::records_offset/4> numeric{};
+        numeric[0]=MToonNumeric::magic;numeric[1]=MToonNumeric::version;numeric[2]=p.generation;
+        numeric[4]=p.extent.width;numeric[5]=p.extent.height;numeric[6]=p.numeric_layout.draws;numeric[7]=MToonNumeric::probe_count;
+        numeric[8]=MToonNumeric::record_words;numeric[9]=unsigned(p.main.size());numeric[10]=unsigned(p.numeric_layout.bytes);
+        for(unsigned n=0;n<MToonNumeric::probe_count;++n)std::memcpy(numeric.data()+MToonNumeric::probes_offset/4+n*4,&p.numeric_config.probes[n],16);
+        for(unsigned n=0;n<MToonNumeric::draw_limit;++n)std::memcpy(numeric.data()+MToonNumeric::draws_offset/4+n*4,p.numeric_draws[n].data(),16);
+        const auto tail=16+std::uint64_t(p.extent.width)*p.extent.height*16;
+        d.vkCmdUpdateBuffer(command,p.bank->buffers[1],tail,MToonNumeric::records_offset,numeric.data());
+        if(p.forward_layout){
+            numeric[3]=1;
+            d.vkCmdFillBuffer(command,p.bank->buffers[1],p.forward_packet_offset+p.forward_layout.packet_bytes,p.numeric_layout.bytes,0);
+            d.vkCmdUpdateBuffer(command,p.bank->buffers[1],p.forward_packet_offset+p.forward_layout.packet_bytes,MToonNumeric::records_offset,numeric.data());
+        }
+    }
+#endif
     VkMemoryBarrier b{};b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;b.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_HOST_WRITE_BIT;b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_UNIFORM_READ_BIT;
     d.vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&b,0,nullptr,0,nullptr);p.initialized=true;return true;
 }
@@ -359,6 +384,13 @@ bool NativeMToonFrame::record_observation(VkCommandBuffer command)noexcept{
         const VkBufferCopy packets[]{ {p.forward_packet_offset,at+32,16}, {p.forward_packet_offset+16,at+48+32u*24u,32u*16u} };
         driver.vkCmdCopyBuffer(command,p.bank->buffers[1],target.buffer,2,packets);
     }
+#ifdef EVRM_DEV_HELPER
+    if(p.numeric_layout){
+        VkBufferCopy numeric{16+std::uint64_t(p.extent.width)*p.extent.height*16,p.numeric_observation_offset,p.numeric_layout.bytes};
+        driver.vkCmdCopyBuffer(command,p.bank->buffers[1],target.buffer,1,&numeric);
+        if(p.forward_layout){numeric={p.forward_packet_offset+p.forward_layout.packet_bytes,p.numeric_observation_offset+p.numeric_layout.bytes,p.numeric_layout.bytes};driver.vkCmdCopyBuffer(command,p.bank->buffers[1],target.buffer,1,&numeric);}
+    }
+#endif
     VkBufferMemoryBarrier host=target;host.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;host.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
     driver.vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&host,0,nullptr);
     // Like the existing coherent active decision, these owned control writes
@@ -421,6 +453,27 @@ NativeMToonGpuObservation NativeMToonFrame::observation_after_original_completio
                 else if(packet[2]==0x46574432u&&packet[3]==record[1]&&packet[0]>0&&packet[0]<=14)++out.forward_declines[packet[0]-1];
             }}
     }
+#ifdef EVRM_DEV_HELPER
+    if(p.numeric_layout&&p.active){try{
+        const auto* numeric=static_cast<const unsigned char*>(p.bank->mapped)+p.numeric_observation_offset;
+        for(unsigned path=0;path<(p.forward_layout?2u:1u);++path){
+            const auto* block=numeric+path*p.numeric_layout.bytes;std::array<std::uint32_t,16> h{};std::memcpy(h.data(),block,64);
+            const bool valid=h[0]==MToonNumeric::magic&&h[1]==MToonNumeric::version&&h[2]==p.generation&&h[3]==path&&h[4]==p.extent.width&&h[5]==p.extent.height&&h[6]==p.numeric_layout.draws&&h[7]==MToonNumeric::probe_count&&h[8]==MToonNumeric::record_words&&h[10]==p.numeric_layout.bytes;
+            out.numeric_headers[path]=valid;if(!valid)continue;
+            for(unsigned n=0;n<p.numeric_layout.draws*MToonNumeric::probe_count;++n){MToonNumericSample sample;
+                std::memcpy(sample.words.data(),block+MToonNumeric::records_offset+std::uint64_t(n)*MToonNumeric::record_bytes,MToonNumeric::record_bytes);
+                if(!mtoon_numeric_sample_valid(sample,p.generation,p.extent.width,p.extent.height,p.numeric_layout.draws,path)||n!=sample.words[3]*16u+sample.words[5])continue;
+                const auto& w=sample.words;bool matched=false;
+                for(const auto& shade:p.shade)if(shade.work_index==w[3]&&bool(shade.forward_actor)==bool(path)){
+                    const auto uniform=shade.inputs.owned[1];if(uniform.buffer!=p.bank->buffers[2]||uniform.range!=96||uniform.offset>p.observation_offset||96>p.observation_offset-uniform.offset)continue;
+                    NativeMToonRasterUniform u;std::memcpy(&u,static_cast<const unsigned char*>(p.bank->mapped)+uniform.offset,96);const auto ordinal=(w[0]>>1u)-1u;
+                    matched=ordinal>=u.domain[2]&&ordinal-u.domain[2]<u.domain[3]&&w[12]==p.numeric_draws[w[3]][0]&&w[13]==p.numeric_draws[w[3]][1]&&(!path||w[9]==shade.forward_actor);break;
+                }
+                if(matched)out.numeric_samples.push_back(std::move(sample));
+            }
+        }
+    }catch(...){out.numeric_headers={};out.numeric_samples.clear();}}
+#endif
     return out;
 }
 bool NativeMToonFrame::numeric_enabled()const noexcept{return impl&&bool(impl->numeric_layout);}

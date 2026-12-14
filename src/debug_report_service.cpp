@@ -30,19 +30,17 @@ std::string nonce(){std::array<std::uint8_t,8> bytes{};if(BCryptGenRandom(nullpt
     const char hex[]="0123456789abcdef";std::string result;for(auto byte:bytes){result+=hex[byte>>4];result+=hex[byte&15];}return result;}
 bool hex_tag(const std::string& value){if(value.size()<8||value.size()>32)return false;for(auto c:value)if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))return false;return true;}
 std::string date_tag(const std::string& text){if(text.size()!=20)return "undated";std::string result;for(std::size_t i=0;i<text.size();++i){const auto c=text[i];if(c>='0'&&c<='9')result+=c;else if(!((i==4||i==7)&&c=='-')&&!(i==10&&c=='T')&&!((i==13||i==16)&&c==':')&&!(i==19&&c=='Z'))return "undated";}return result;}
-bool handle_path(HANDLE file,const std::filesystem::path& expected,bool directory){BY_HANDLE_FILE_INFORMATION metadata{};std::array<wchar_t,32768> actual{},full{};
-    const auto size=GetFinalPathNameByHandleW(file,actual.data(),DWORD(actual.size()),FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
-    const auto wanted=GetFullPathNameW(expected.c_str(),DWORD(full.size()),full.data(),nullptr);const auto prefix=size>=4&&std::wstring_view(actual.data(),4)==L"\\\\?\\"?4u:0u;
-    return size>prefix&&size<actual.size()&&wanted&&wanted<full.size()&&GetFileInformationByHandle(file,&metadata)&&GetFileType(file)==FILE_TYPE_DISK&&
-        !(metadata.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)&&bool(metadata.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)==directory&&(directory||metadata.nNumberOfLinks==1)&&
-        size-prefix==wanted&&CompareStringOrdinal(actual.data()+prefix,int(size-prefix),full.data(),int(wanted),TRUE)==CSTR_EQUAL;
+bool handle_path(HANDLE file,const std::filesystem::path& expected)noexcept{
+    try{return detail::runtime_regular_handle(file,true) && detail::same_standalone_path(detail::runtime_handle_path(file),expected);}
+    catch(...){return false;}
 }
 std::string read_known_file(const std::filesystem::path& path,std::size_t limit,bool tail,bool* truncated=nullptr){
     if(!detail::local_standalone_path(path))throw DebugReportCode::Permission;
-    const auto file=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    detail::RuntimeDirectory parent(path.parent_path());const auto resolved=parent.path()/path.filename();
+    const auto file=CreateFileW(resolved.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
     if(file==INVALID_HANDLE_VALUE)throw DebugReportCode::Unavailable;
     struct Close {HANDLE file;~Close(){CloseHandle(file);}} close{file};
-    if(!handle_path(file,path,false))throw DebugReportCode::Permission;
+    if(!handle_path(file,resolved))throw DebugReportCode::Permission;
     LARGE_INTEGER size{};if(!GetFileSizeEx(file,&size)||size.QuadPart<0)throw DebugReportCode::Unavailable;
     if(truncated)*truncated=std::uint64_t(size.QuadPart)>limit;
     if(!tail&&std::uint64_t(size.QuadPart)>limit)throw DebugReportCode::Limit;
@@ -50,7 +48,7 @@ std::string read_known_file(const std::filesystem::path& path,std::size_t limit,
     if(!SetFilePointerEx(file,start,nullptr,FILE_BEGIN))throw DebugReportCode::Unavailable;
     std::string result(std::size_t(count),'\0');std::size_t offset=0;
     while(offset<result.size()){DWORD received=0;const auto wanted=DWORD(std::min<std::size_t>(65536,result.size()-offset));if(!ReadFile(file,result.data()+offset,wanted,&received,nullptr)||!received)throw DebugReportCode::Unavailable;offset+=received;}
-    if(!handle_path(file,path,false))throw DebugReportCode::Stale;
+    if(!handle_path(file,resolved))throw DebugReportCode::Stale;
     return result;
 }
 struct Output {
@@ -58,18 +56,19 @@ struct Output {
     explicit Output(const std::filesystem::path& directory,const std::string& basename){
         if(!detail::local_standalone_path(directory.parent_path())||!detail::local_standalone_path(directory,true))throw DebugReportCode::Permission;
         parent_lock=std::make_unique<detail::StandaloneFile>(directory.parent_path(),true);
-        if(!CreateDirectoryW(directory.c_str(),nullptr)&&GetLastError()!=ERROR_ALREADY_EXISTS)throw DebugReportCode::Permission;
-        directory_lock=std::make_unique<detail::StandaloneFile>(directory,true);final=directory/std::filesystem::u8path(basename);temporary=final;temporary+=L".pending";
+        const auto requested=parent_lock->path()/directory.filename();
+        if(!CreateDirectoryW(requested.c_str(),nullptr)&&GetLastError()!=ERROR_ALREADY_EXISTS)throw DebugReportCode::Permission;
+        directory_lock=std::make_unique<detail::StandaloneFile>(requested,true);final=directory_lock->path()/std::filesystem::u8path(basename);temporary=final;temporary+=L".pending";
         if(GetFileAttributesW(final.c_str())!=INVALID_FILE_ATTRIBUTES)throw DebugReportCode::Disk;
         file=CreateFileW(temporary.c_str(),GENERIC_WRITE|DELETE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
         if(file==INVALID_HANDLE_VALUE)throw DebugReportCode::Disk;
-        if(!handle_path(file,temporary,false)){discard();throw DebugReportCode::Permission;}
+        if(!handle_path(file,temporary)){discard();throw DebugReportCode::Permission;}
     }
     void discard()noexcept{if(file!=INVALID_HANDLE_VALUE){if(!renamed){FILE_DISPOSITION_INFO disposition{TRUE};SetFileInformationByHandle(file,FileDispositionInfo,&disposition,sizeof disposition);}CloseHandle(file);file=INVALID_HANDLE_VALUE;}}
     ~Output(){discard();}
     bool write(const std::uint8_t* data,std::size_t size){std::size_t at=0;while(at<size){DWORD wrote=0;const auto wanted=DWORD(std::min<std::size_t>(65536,size-at));if(!WriteFile(file,data+at,wanted,&wrote,nullptr)||!wrote)return false;at+=wrote;}return true;}
     bool commit(){
-        if(!FlushFileBuffers(file)||!handle_path(file,temporary,false))return false;
+        if(!FlushFileBuffers(file)||!handle_path(file,temporary))return false;
         const auto target=final.wstring();const auto bytes=offsetof(FILE_RENAME_INFO,FileName)+(target.size()+1)*sizeof(wchar_t);std::vector<std::uint8_t> storage(bytes,0);
         auto* rename=reinterpret_cast<FILE_RENAME_INFO*>(storage.data());rename->ReplaceIfExists=FALSE;rename->FileNameLength=DWORD(target.size()*sizeof(wchar_t));std::memcpy(rename->FileName,target.data(),rename->FileNameLength);
         if(!SetFileInformationByHandle(file,FileRenameInfo,rename,DWORD(storage.size())))return false;
@@ -169,7 +168,7 @@ void DebugReportService::pump()noexcept{
         if(!state.initialized){
             state.initialized=true;if(!state.options.sources)debug_report_begin_sources(job,state.requested);
             if(state.wants_image&&!state.options.capture_shader.empty())try{
-                const auto bytes=detail::StandaloneFile(state.options.capture_shader).read(65536);
+                const auto bytes=detail::StandaloneFile(state.options.capture_shader,false,detail::StandaloneReadPolicy::ImmutablePackage).read(65536);
                 if(bytes.size()<20||bytes.size()%4)throw DebugReportCode::Invalid;
                 auto words=std::make_shared<std::vector<std::uint32_t>>(bytes.size()/4);std::memcpy(words->data(),bytes.data(),bytes.size());
                 if(words->front()!=0x07230203u)throw DebugReportCode::Invalid;
@@ -233,7 +232,7 @@ void DebugReportService::pump()noexcept{
         bool selected=false;{std::lock_guard<std::mutex> lock(state.changes);if(!state.capture_valid()){state.image_failed=true;state.selected=false;state.code=DebugReportCode::Stale;}
             if(state.image_failed&&!state.image_partial_added){state.data.partial.push_back({state.code,DebugReportSource::Screenshot});state.image_partial_added=true;}selected=state.selected;}
         auto files=make_debug_report_contents(state.data);
-        const auto loading=avatar_loading_report();files.push_back({"avatar-loading.log",{loading.begin(),loading.end()}});
+        const auto loading=avatar_loading_report(state.data.mod_version);files.push_back({"avatar-loading.log",{loading.begin(),loading.end()}});
         if(state.options.include_logs){
             files.insert(files.end(),state.attached_logs.begin(),state.attached_logs.end());
             for(auto& file:files)if(file.name=="report.json"){
@@ -270,7 +269,7 @@ DebugReportService* global_service(bool create)noexcept{
         const auto& context=runtime_startup_context();if(!context.ready()||!context.state_writable)return nullptr;
         DebugReportOptions options;options.directory=context.state_directory/L"Reports";options.game_directory=context.game_directory;options.mod_version=context.version;options.runtime_sha256=context.runtime_sha256;
         options.runtime_log=context.log_path;options.include_logs=true;
-        options.capture_shader=context.runtime_directory/L"shaders"/L"debug_report_capture.comp.spv";
+        options.capture_shader=context.shaders_directory/L"debug_report_capture.comp.spv";
         const char hex[]="0123456789abcdef";for(auto byte:context.owner.sha256){options.game_sha256+=hex[byte>>4];options.game_sha256+=hex[byte&15];}
         auto* service=new DebugReportService(std::move(options));global.store(service,std::memory_order_release);return service;
     }catch(...){}

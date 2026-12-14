@@ -21,18 +21,16 @@ const RuntimeStartupContext& runtime_startup_context()noexcept {
             input.executable_path=executable.data();input.module_path=module.data();
             input.disabled=GetEnvironmentVariableW(L"ENSHROUDED_VRM_DISABLE",nullptr,0)>1;
             if(input.disabled || !detail::same_standalone_path(input.executable_path.filename(),L"enshrouded.exe"))return evaluate_runtime_startup(input,nullptr);
-            const NativeOwnerProcess process;
-            if(!process.image().base)return evaluate_runtime_startup(input,nullptr);
-            // Known-folder resolution is deferred, and only for an attested game.
+            // A named game can report its own PE decline in the OS known folder.
             // Inherited LOCALAPPDATA/ENSHROUDED_VRM paths cannot redirect writes.
             PWSTR local=nullptr;
             if(SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&local)) && local)input.user_data_directory=local;
             CoTaskMemFree(local);
+            const NativeOwnerProcess process;
             auto checked=evaluate_runtime_startup(input,&process.image());
+            if(!process.image().base && !process.reason().empty())checked.reason+=" detail="+process.reason();
             if(checked.ready()) {
-                const char hex[]="0123456789abcdef";std::string digest;digest.reserve(64);
-                for(const auto byte:checked.owner.sha256){digest+=hex[byte>>4];digest+=hex[byte&15];}
-                auto bridge=std::make_shared<const EnshroudedBridge>(checked.profile_path,checked.catalog_path,digest);
+                auto bridge=std::make_shared<const EnshroudedBridge>(checked.profile_path,checked.catalog_path);
                 if(!bridge->ready()){checked.status=RuntimeStartupStatus::Declined;checked.reason="compatibility-invalid";checked.owner={};checked.lease.reset();}
                 else checked.bridge=std::move(bridge);
             }

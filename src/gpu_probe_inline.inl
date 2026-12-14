@@ -6,12 +6,22 @@ void GpuProbe::Impl::cancel_recorded(VkCommandBuffer command){
     }
 }
 void GpuProbe::commands_allocated(const VkCommandBufferAllocateInfo& info,const VkCommandBuffer* handles){
-    if(!enabled()||!handles||info.commandBufferCount>512)return;
+    if(!enabled()||!handles)return;
+    if(info.commandBufferCount>512){
+        static std::atomic_flag logged=ATOMIC_FLAG_INIT;
+        if(!logged.test_and_set(std::memory_order_relaxed))
+            log_event_lazy([&]{return "probe.commands.batch-cap count="+std::to_string(info.commandBufferCount)+" capacity=512";});
+        return;
+    }
     std::lock_guard<std::mutex> copies(impl->readback_mutex);std::lock_guard<std::mutex> lock(impl->mutex);
     for(uint32_t i=0;i<info.commandBufferCount;++i){impl->cancel_recorded(handles[i]);
         const auto previous=impl->command_pools.find(handles[i]);
         if(previous!=impl->command_pools.end())previous->second=info.commandPool;
         else if(impl->command_pools.size()<512)impl->command_pools.emplace(handles[i],info.commandPool);
+        else {
+            static std::atomic_flag logged=ATOMIC_FLAG_INIT;
+            if(!logged.test_and_set(std::memory_order_relaxed))log_event("probe.commands.table-full capacity=512");
+        }
     }
 }
 void GpuProbe::command_pool_reset(VkCommandPool pool,bool destroyed){
@@ -39,8 +49,10 @@ bool GpuProbe::capture_inline(VkCommandBuffer command,uint32_t family)noexcept{
             if(queue==impl->queues.end()||queue->second!=family||found==impl->commands.end())return false;
             auto& state=found->second;generation=state.generation;
             impl->resolve_command(impl->async_queue,command,draws,state.inline_boundary,true);state.inline_boundary=state.draws.size();
-            for(const auto& draw:draws)for(const auto& binding:draw.draw.bindings){const auto set=impl->sets.find(binding.second.set);
-                if(set==impl->sets.end()||!set->second.description().inline_safe||set->second.description().inline_unsafe_bindings.count(binding.second.binding))return false;
+            for(const auto& draw:draws)for(const auto& binding:draw.draw.bindings){
+                if(!binding)continue;
+                const auto set=impl->sets.find(binding->set);
+                if(set==impl->sets.end()||!set->second.description().inline_safe||set->second.description().inline_unsafe_bindings.count(binding->binding))return false;
             }
         }
         if(draws.empty())return false;

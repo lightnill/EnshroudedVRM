@@ -45,7 +45,6 @@ struct MToonMaterial {
     std::array<SurfaceTexture,mtoon_texture_count> textures{};
     std::bitset<mtoon_texture_count> texture_authored;
     std::bitset<static_cast<std::size_t>(MToonField::Count)> authored;
-    bool was_authored(MToonField field)const noexcept{const auto i=static_cast<std::size_t>(field);return i<authored.size()&&authored[i];}
     const SurfaceTexture& texture(MToonTextureSlot slot)const{return textures.at(static_cast<std::size_t>(slot));}
 };
 }

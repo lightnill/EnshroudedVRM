@@ -5,6 +5,7 @@
 #include <vulkan/vulkan.h>
 #include <array>
 #include <cstdint>
+#include <cstddef>
 
 namespace evrm {
 struct NativePipelineState;
@@ -31,6 +32,7 @@ struct NativeVolumeProducerContract {
 };
 // Static shader evidence. Descriptor contents and dispatch coverage require independent observation.
 NativeVolumeProducerContract native_volume_producer(std::uint32_t,const std::array<std::uint8_t,32>&) noexcept;
+NativeVolumeProducerContract native_volume_producer_spirv(const std::uint32_t*,std::size_t) noexcept;
 NativeOitShader native_oit_late_shader(const NativePipelineState&) noexcept;
 bool native_oit_pipeline_contract(const VkGraphicsPipelineCreateInfo&) noexcept;
 bool native_oit_final_pass(const VkRenderingInfo&,const std::array<NativeOitView,5>&,

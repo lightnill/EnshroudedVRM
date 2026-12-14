@@ -99,14 +99,6 @@ Matrix matrix(const Json& value) {
     for (unsigned i=0;i<16;++i) out[i]=value[i].get<float>();
     affine(out,"source rest matrix"); return out;
 }
-std::string hash_string(const std::string& value) {
-    require(value.size()==64,"Executable SHA-256 is missing or malformed"); std::string out=value;
-    for (char& c : out) {
-        if (c>='A' && c<='F') c=static_cast<char>(c-'A'+'a');
-        require((c>='0' && c<='9') || (c>='a' && c<='f'),"Executable SHA-256 is malformed");
-    }
-    return out;
-}
 std::uint64_t count_key(std::uint32_t vertices, std::uint32_t indices) { return (static_cast<std::uint64_t>(vertices)<<32)|indices; }
 class Reader {
 public:
@@ -158,14 +150,9 @@ struct EnshroudedBridge::Impl {
     std::map<std::string,std::uint32_t> semantics;
     std::map<std::uint64_t,std::vector<Descriptor>> descriptors;
     double tolerance=1e-6;
-    Impl(const Json& profile, const Json& catalog, const std::string& verified_hash) {
+    Impl(const Json& profile, const Json& catalog) {
         require(profile.at("schema")=="enshrouded-native-rig-profile-v1","Unsupported pose profile schema");
         require(catalog.at("schema")=="enshrouded-player-catalog-v2","Unsupported player catalog schema");
-        const auto expected_hash=hash_string(profile.at("game").at("executable_sha256").get<std::string>());
-        // Current-process Steam build/header and hook checks precede this adapter.
-        // The supplied whole-file digest is diagnostic, not compatibility.
-        (void)verified_hash;
-        if (catalog.contains("game")) require(hash_string(catalog.at("game").at("executable_sha256").get<std::string>())==expected_hash,"Catalog executable hash differs from pose profile");
         require(profile.at("hierarchy_guid")==catalog.at("hierarchy_guid"),"Catalog hierarchy differs from pose profile");
         const auto count=number(profile.at("joint_count"));
         require(count>0 && count<=1024 && number(catalog.at("joint_count"))==count,"Invalid pose hierarchy joint count");
@@ -456,10 +443,10 @@ struct EnshroudedBridge::Impl {
         return frame;
     }
 };
-EnshroudedBridge::EnshroudedBridge(const std::filesystem::path& profile_path,const std::filesystem::path& catalog_path,const std::string& verified_exe_sha256) {
+EnshroudedBridge::EnshroudedBridge(const std::filesystem::path& profile_path,const std::filesystem::path& catalog_path) {
     try {
         const auto profile=load_json(profile_path,2*1024*1024),catalog=load_json(catalog_path,64*1024*1024);
-        auto complete=std::make_shared<Impl>(profile,catalog,verified_exe_sha256); impl_=std::move(complete);
+        auto complete=std::make_shared<Impl>(profile,catalog); impl_=std::move(complete);
     } catch (const std::exception& e) { error_=e.what(); } catch (...) { error_="Unknown pose metadata load failure"; }
 }
 bool EnshroudedBridge::ready() const noexcept { return static_cast<bool>(impl_); }

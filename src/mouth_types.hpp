@@ -5,7 +5,6 @@
 #include <cstdint>
 
 namespace vrm {
-enum class MouthPreset:std::uint8_t { A,I,U,E,O };
 using MouthWeights=std::array<float,5>;
 inline MouthWeights bounded_mouth_weights(MouthWeights weights)noexcept {
     double sum=0;

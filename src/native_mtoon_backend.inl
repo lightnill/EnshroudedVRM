@@ -246,8 +246,65 @@
     // recordings spaced two seconds apart; no extra GPU wait or allocation.
     unsigned mtoon_gpu_observations_recorded=0;
     std::uint64_t mtoon_gpu_observation_ready_since=0;
+#ifdef EVRM_DEV_HELPER
+    MToonNumericBudget mtoon_numeric_budget;
+    std::uint64_t mtoon_numeric_arm_checked=0,mtoon_numeric_written_bytes=0;
+    bool mtoon_numeric_armed=false,mtoon_numeric_io_failed=false;
+    MToonNumericConfig mtoon_numeric_probes;std::uint64_t mtoon_numeric_arming_seen=0;unsigned mtoon_numeric_arming_lines=0;
+    MToonNumericConfig numeric_mtoon_config(std::uint64_t now)noexcept{
+        MToonNumericConfig out;if(context.uncertain||mtoon_numeric_io_failed||mtoon_numeric_budget.count>=128)return out;
+        try{
+            if(!mtoon_numeric_arm_checked||(now>=mtoon_numeric_arm_checked&&now-mtoon_numeric_arm_checked>=500)){
+                mtoon_numeric_arm_checked=now;
+                std::ifstream in(shader_directory.parent_path().parent_path()/"Development"/"lighting-capture.txt",std::ios::binary);
+                // One byte more than the longest valid file, so a longer file is
+                // seen to be too long without reading it. See native_mtoon_numeric.hpp
+                // for the two accepted forms; anything else arms nothing.
+                std::array<char,MToonNumeric::arming_limit+1> text{};in.read(text.data(),text.size());
+                const auto arming=mtoon_numeric_arming(text.data(),std::size_t(in.gcount()));
+                mtoon_numeric_armed=arming.config.enabled;mtoon_numeric_probes=arming.config;
+                // Say which probes are armed, or that a file armed nothing, when
+                // that changes: an empty capture must not look like no finding.
+                // No file is the ordinary state and stays silent until it follows one.
+                std::uint64_t seen=arming.version|(std::uint64_t(arming.count)<<8u)|(std::uint64_t(arming.rejected)<<16u);
+                if(seen)for(const auto& probe:arming.config.probes)seen=seen*1099511628211ull+probe.x*65536ull+probe.y+(std::uint64_t(probe.radius)<<40u);
+                if(seen!=mtoon_numeric_arming_seen&&mtoon_numeric_arming_lines<32){
+                    mtoon_numeric_arming_seen=seen;++mtoon_numeric_arming_lines;
+                    log_event(arming.config.enabled?"native-mtoon.numeric armed version="+std::to_string(arming.version)+" probes="+std::to_string(arming.count):
+                        arming.rejected?std::string("native-mtoon.numeric arming-file-rejected capture=disarmed"):std::string("native-mtoon.numeric disarmed"));
+                }
+            }
+            if(!mtoon_numeric_budget.due(now,mtoon_numeric_armed))return out;
+            // Every hit retains its actual draw/material, UV and pixel. Absence
+            // never becomes fake coverage.
+            out=mtoon_numeric_probes;
+        }catch(...){out={};mtoon_numeric_armed=false;mtoon_numeric_probes={};}
+        return out;
+    }
+    void save_numeric_mtoon_observation(const NativeMToonGpuObservation& observed)noexcept{
+        if(observed.numeric_samples.empty()||mtoon_numeric_io_failed||context.uncertain)return;
+        try{
+            const auto bytes=64ull+std::uint64_t(observed.numeric_samples.size())*MToonNumeric::record_bytes;
+            if(bytes>64ull*1024*1024-mtoon_numeric_written_bytes){mtoon_numeric_io_failed=true;log_event("native-mtoon.numeric byte-budget-exhausted");return;}
+            const auto tick=GetTickCount64();const auto pid=GetCurrentProcessId();
+            const auto folder=shader_directory.parent_path().parent_path()/"Development"/"LightCaptures";
+            std::filesystem::create_directories(folder);
+            const auto leaf="numeric-"+std::to_string(pid)+"-"+std::to_string(tick)+"-"+std::to_string(observed.generation)+".bin";
+            const auto path=folder/leaf;if(std::filesystem::exists(path))throw std::runtime_error("numeric capture collision");
+            const std::array<std::uint32_t,16> header{0x4d544e46u,1,observed.generation,observed.width,observed.height,
+                unsigned(observed.numeric_samples.size()),MToonNumeric::record_words,mtoon_numeric_budget.count,
+                unsigned(tick),unsigned(tick>>32u),pid,unsigned(observed.numeric_headers[0])|(unsigned(observed.numeric_headers[1])<<1u),observed.work_draws,0,32,0};
+            std::ofstream output(path,std::ios::binary|std::ios::out|std::ios::trunc);if(!output)throw std::runtime_error("numeric capture open");
+            output.write(reinterpret_cast<const char*>(header.data()),64);
+            for(const auto& sample:observed.numeric_samples)output.write(reinterpret_cast<const char*>(sample.words.data()),MToonNumeric::record_bytes);
+            output.close();if(!output)throw std::runtime_error("numeric capture write");mtoon_numeric_written_bytes+=bytes;
+            log_event("native-mtoon.numeric generation="+std::to_string(observed.generation)+" samples="+std::to_string(observed.numeric_samples.size())+" bytes="+std::to_string(bytes)+" file="+leaf+" completion=original-retired");
+        }catch(...){mtoon_numeric_io_failed=true;log_event("native-mtoon.numeric capture-output-failed; rendering-unchanged");}
+    }
+#else
     MToonNumericConfig numeric_mtoon_config(std::uint64_t)noexcept{return {};}
     void save_numeric_mtoon_observation(const NativeMToonGpuObservation&)noexcept{}
+#endif
     bool mtoon_observation_due(std::uint64_t now)const noexcept{
         return mtoon_gpu_observations_recorded<4&&!context.uncertain&&mtoon_gpu_observation_ready_since&&
             now>=mtoon_gpu_observation_ready_since&&now-mtoon_gpu_observation_ready_since>=2000;
@@ -255,6 +312,12 @@
     void record_mtoon_observation(Recording& r,VkCommandBuffer command)noexcept{
         if(!r.mtoon_lighting_recorded||!r.mtoon_frame||r.mtoon_observation_recorded||context.uncertain)return;
         const auto now=GetTickCount64();if(!mtoon_gpu_observation_ready_since)mtoon_gpu_observation_ready_since=now;
+#ifdef EVRM_DEV_HELPER
+        if(r.mtoon_frame->numeric_enabled()){
+            if(!mtoon_numeric_budget.due(now,mtoon_numeric_armed))return;
+            if(r.mtoon_frame->record_observation(command)){r.mtoon_observation_recorded=true;(void)mtoon_numeric_budget.commit(now,true);}return;
+        }
+#endif
         if(!mtoon_observation_due(now))return;
         if(r.mtoon_frame->record_observation(command)){r.mtoon_observation_recorded=true;++mtoon_gpu_observations_recorded;mtoon_gpu_observation_ready_since=now;}
     }

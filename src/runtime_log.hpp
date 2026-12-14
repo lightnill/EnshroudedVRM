@@ -7,6 +7,7 @@
 #endif
 #include <windows.h>
 #include "debug_report_log.hpp"
+#include "runtime_file_path.hpp"
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -28,7 +29,7 @@ struct RuntimeLogState {
     bool same_file_name()const noexcept {
         if(final_name.empty())return false;
         FILE_STANDARD_INFO info{};
-        if(!GetFileInformationByHandleEx(file,FileStandardInfo,&info,sizeof info)||info.DeletePending)return false;
+        if(!GetFileInformationByHandleEx(file,FileStandardInfo,&info,sizeof info)||info.DeletePending||info.NumberOfLinks!=1)return false;
         wchar_t name[32768];const auto length=GetFinalPathNameByHandleW(file,name,32768,FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
         return length&&length<32768&&length==final_name.size()&&std::char_traits<wchar_t>::compare(name,final_name.data(),length)==0;
     }
@@ -39,9 +40,10 @@ struct RuntimeLogState {
         // metadata queries fall back to reopening, preserving diagnostics.
         if(file!=INVALID_HANDLE_VALUE&&absolute&&path.size()==length&&path.compare(0,length,value,length)==0&&same_file_name())return true;
         close();std::wstring next(value,length);
-        file=CreateFileW(next.c_str(),FILE_APPEND_DATA,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
-            nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+        file=CreateFileW(next.c_str(),FILE_APPEND_DATA|FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+            nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
         if(file==INVALID_HANDLE_VALUE)return false;
+        if(!runtime_regular_handle(file,true)){close();return false;}
         path=std::move(next);wchar_t name[32768];
         const auto count=GetFinalPathNameByHandleW(file,name,32768,FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
         if(count&&count<32768)final_name.assign(name,count);

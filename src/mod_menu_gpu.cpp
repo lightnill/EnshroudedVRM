@@ -2,7 +2,13 @@
 #include "mod_menu_gpu.hpp"
 #include "debug_report_gpu.hpp"
 #include "debug_report_service.hpp"
+#ifdef EVRM_DEV_HELPER
+#include "dev_helper_menu.hpp"
+#endif
 #include "../vendor/imgui/imgui.h"
+#ifdef EVRM_DEV_HELPER
+#include "../vendor/imgui/imgui_internal.h"
+#endif
 #include "../vendor/imgui/backends/imgui_impl_vulkan.h"
 #include <mutex>
 #include <array>
@@ -157,10 +163,23 @@ ModMenuGpuResult ModMenuGpu::draw(std::uint32_t image,std::uint32_t waits,const 
             if(state.report_gpu){state.report_gpu->poll(*status.report);state.report_gpu->prepare_preview(*status.report,state.all_slots_complete());capture=state.report_gpu->prepare_capture(*status.report);display.report_texture=state.report_gpu->preview_texture(*status.report);}
         }catch(...){debug_report_capture_failed(status.report->job,DebugReportCode::Unavailable);}}
         auto& menu_placement=placement?*placement:state.placement;
+#ifdef EVRM_DEV_HELPER
+        if(input.virtual_menu&&!mod_input_dev_menu_frame_current(input.window,input.admission,input.menu_epoch)){result.result=VK_NOT_READY;return result;}
+#endif
         feed_mod_menu_input(input.input,input.x/state.dpi,input.y/state.dpi,menu_placement,state.dpi);ImGui_ImplVulkan_NewFrame();ImGui::NewFrame();
         if(!capture)result.changed=draw_mod_menu(settings,display,expanded,close,menu_placement,&report_layout,&result.avatar_action,&result.report_action
+#ifdef EVRM_DEV_HELPER
+            ,input.virtual_menu
+#endif
         );
+#ifdef EVRM_DEV_HELPER
+        if(input.virtual_menu&&!capture)dev_menu_catalog().publish(report_layout,settings,expanded,menu_placement,display,input.admission,GetTickCount64(),state.dpi,float(state.extent.width),float(state.extent.height));
+#endif
         ImGui::Render();auto* data=ImGui::GetDrawData();
+#ifdef EVRM_DEV_HELPER
+        if(input.virtual_menu&&ImGui::GetCurrentContext()->InputEventsQueue.empty())
+            mod_input_dev_menu_consumed(input.window,input.admission,input.menu_epoch,input.menu_revision);
+#endif
         if(!data||data->TotalVtxCount>32768||data->TotalIdxCount>131072||data->CmdListsCount>16)throw std::runtime_error("menu draw limit");
         auto& slot=state.slots[(state.rendered+1)%state.slots.size()];slot.submitted=false;
         checked(state.fn<PFN_vkResetCommandPool>("vkResetCommandPool")(state.device,slot.pool,0));auto begin=info<VkCommandBufferBeginInfo>(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO);begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;

@@ -1,6 +1,7 @@
 // Original bounded material/geometry/native-source -> owned packet producer.
 // There are no native destination writes here. Parent admission, initialization,
 // resource use/layout/queue/lifetime and original submit scope remain mandatory.
+// EVRM_NUMERIC_CAPTURE is supplied only by the private helper build.
 #ifndef EVRM_GAME_LOOK
 #define EVRM_GAME_LOOK 1
 #endif
@@ -70,6 +71,9 @@ struct ShadeControl {uint4 domain,grants,draw,extra;};
 [[vk::binding(23,2)]] SamplerState shadowSampler;
 [[vk::binding(24,2)]] SamplerState waterShadowSampler;
 [[vk::binding(25,2)]] SamplerState causticSampler;
+#ifdef EVRM_NUMERIC_CAPTURE
+#include "native_mtoon_numeric.hlsli"
+#endif
 
 bool shade_sun_edge(uint2 pixel,bool outline,inout NativeMToonScenePixelLight sampled){
 #if EVRM_GAME_LOOK && !EVRM_MTOON_FORWARD
@@ -256,7 +260,11 @@ void shade_decline(uint2 pixel,uint at,uint key,uint stage,uint detail=0,uint fa
     const EvrmMToonSamples samples=evrm_mtoon_samples(surface.raw_uv,raster.time.x,surface.normal,view,surface.camera_up);
     NativeMToonSceneRadiance state;
     if(!native_mtoon_begin_scene_radiance(scene,probes,position.world,surface.normal,view,sampled,samples,outline,state,surface.normal_dx,surface.normal_dy)){shade_decline(pixel,at,key,10);return;}
+#ifdef EVRM_NUMERIC_CAPTURE
+    const uint numeric=evrm_numeric_begin(pixel,key,surface,view,position,sampled,state,depth);
+#else
     const uint numeric=0u;
+#endif
     uint pointDetail,pointFacts;
     if(!shade_points(state,pixel,depth,surface.normal,pointDetail,pointFacts)){shade_decline(pixel,at,key,11,pointDetail,pointFacts);return;}
     // All point lights are known: fold them into the main result here, so the
@@ -270,6 +278,9 @@ void shade_decline(uint2 pixel,uint at,uint key,uint stage,uint detail=0,uint fa
     // alone updates exact native HDR/brightness/emission views; diagnostic
     // markers retain the native results for these pixels.
     packets.Store4(16u+at*16u,packet);
+#ifdef EVRM_NUMERIC_CAPTURE
+    evrm_numeric_opaque_end(numeric,pixel,key,state,hdr,brightness,emission);
+#endif
 }
 
 #else
@@ -350,7 +361,11 @@ void forward_decline(uint index,uint key,uint reason){if(control.extra.z==1u)pac
     const EvrmMToonSamples samples=evrm_mtoon_samples(surface.raw_uv,raster.time.x,surface.normal,view,surface.camera_up);
     NativeMToonSceneRadiance state;
     if(!native_mtoon_begin_scene_radiance(scene,probes,position.world,surface.normal,view,sampled,samples,false,state,surface.normal_dx,surface.normal_dy)){forward_decline(id.x,key,10);return;}
+#ifdef EVRM_NUMERIC_CAPTURE
+    const uint numeric=evrm_numeric_begin(pixel,key,surface,view,position,sampled,state,depth);
+#else
     const uint numeric=0u;
+#endif
     // Validate the original unfiltered point sum before retaining the limited
     // response. No native reads late.
     const float3 sourceMain=evrm_mtoon_native_source_bound(state.toon.main_light,state.toon.samples,state.toon.exposure,.5f);
@@ -380,12 +395,18 @@ void forward_decline(uint index,uint key,uint reason){if(control.extra.z==1u)pac
     // record this stage did not complete.
     packets.Store4(scratch+80u,uint4(asuint(pointLight),control.domain.z));
     packets.Store4(scratch+96u,uint4(asuint(pointExtras),key));
+#ifdef EVRM_NUMERIC_CAPTURE
+    evrm_numeric_prepare_end(numeric,pixel,key,pointDiffuse+pointExtras,overlayVisibility,numericGap,numericOpaqueVisibility,sameActorShadow);
+#endif
 #else
     // This stage has no native descriptors in its compiled SPIR-V. Native
     // scalar/images/point atlases may already have changed. Only immutable
     // owned geometry/materials, copied light values and our volume are read.
     const uint4 indirect=packets.Load4(scratch+32u),equalized=packets.Load4(scratch+48u),points=packets.Load4(scratch+64u);
     const uint4 pointLightWord=packets.Load4(scratch+80u),pointExtrasWord=packets.Load4(scratch+96u);
+#ifdef EVRM_NUMERIC_CAPTURE
+    const uint numeric=(control.extra.z&4u)!=0u?((equalized.w>>6u)&1023u):0u;
+#endif
     if(indirect.w!=key||(equalized.w&((control.extra.z&4u)!=0u?63u:65535u))!=record.z||points.w!=control.domain.z||
        pointLightWord.w!=control.domain.z||pointExtrasWord.w!=key)return;
     const float3 pointDiffuse=asfloat(points.xyz),pointLight=asfloat(pointLightWord.xyz),pointExtras=asfloat(pointExtrasWord.xyz);
@@ -425,6 +446,9 @@ void forward_decline(uint index,uint key,uint reason){if(control.extra.z==1u)pac
     const uint4 half=f32tof16(hdr);
     packets.Store4(16u+id.x*16u,uint4(half.x|(half.y<<16u),half.z|(half.w<<16u),0x46574431u,key));
     uint unused;packets.InterlockedAdd(12u,1u,unused);
+#ifdef EVRM_NUMERIC_CAPTURE
+    evrm_numeric_forward_end(numeric,pixel,key,light,samples,sun.w,mainResult.color.rgb,hdr,volumeVisibility);
+#endif
 #endif
 }
 #endif

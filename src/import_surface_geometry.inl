@@ -74,7 +74,11 @@ void build_surface_geometry(const tinygltf::Model& model,const tinygltf::Primiti
         if(uv_max>0&&(uv_max>1e8||uv_max<1e-8))mikk.uv_scale=1/uv_max;
         SMikkTSpaceInterface api{};api.m_getNumFaces=SurfaceMikk::faces;api.m_getNumVerticesOfFace=SurfaceMikk::vertices;
         api.m_getPosition=SurfaceMikk::position;api.m_getNormal=SurfaceMikk::normal;api.m_getTexCoord=SurfaceMikk::uv;api.m_setTSpaceBasic=SurfaceMikk::tangent;
-        SMikkTSpaceContext context{&api,&mikk};require(genTangSpaceDefault(&context)!=0,"Cannot generate surface tangent basis");
+        SMikkTSpaceContext context{&api,&mikk};
+        if(!genTangSpaceDefault(&context)){
+            warn_once(avatar,"Normal mapping disabled on geometry where surface tangent generation failed.");
+            return; // zero handedness disables normal mapping; rim UVs remain available
+        }
     }
     // Mikk propagates nearby bases into degenerate UV faces; explicitly disable
     // normal mapping there. Each incompatible face-corner basis gets a copy.

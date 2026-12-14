@@ -1,5 +1,8 @@
 #pragma once
-#include "native_mtoon_probe_copy.hpp"
+#include "native_mtoon_probe_capabilities.hpp"
+#include <cstddef>
+#include <cstdint>
+#include <memory>
 namespace evrm {
 class NativeMToonProbeProgram;
 // Retained Converge/classifier sets and the actual post-update parameter slice.

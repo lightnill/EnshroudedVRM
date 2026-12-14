@@ -7,7 +7,7 @@ namespace evrm { namespace {
 void require(bool b,const char* why){if(!b)throw std::runtime_error(why);}
 void checked(VkResult r,const char* why){require(r==VK_SUCCESS,why);}
 bool power_two(VkDeviceSize n){return n&&!(n&(n-1));}
-bool pure(VkMemoryPropertyFlags f){return (f&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)&&!(f&(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_PROTECTED_BIT|VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT));}
+bool snapshot_memory(VkMemoryPropertyFlags f){return (f&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)&&!(f&(VK_MEMORY_PROPERTY_PROTECTED_BIT|VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT));}
 void validate(const std::array<NativeVolumeSnapshotSource,2>& s,const VkDescriptorBufferInfo& populate,const NativeVolumeSnapshotCapabilities& c){
     const auto& l=c.limits;
     require(populate.buffer&&populate.range==NativeVolumeSnapshot::populate_parameters_bytes&&
@@ -17,7 +17,7 @@ void validate(const std::array<NativeVolumeSnapshotSource,2>& s,const VkDescript
     const auto e=s[0].extent;const std::uint64_t voxels=std::uint64_t(e.width)*e.height*e.depth;
     require(e.width&&e.height&&e.depth&&e.width<=1024&&e.height<=1024&&e.depth<=128&&voxels<=NativeVolumeSnapshot::voxel_limit,"Snapshot extent/budget");
     require(s[0].image&&s[1].image&&s[0].image!=s[1].image&&s[0].generation&&s[1].generation,"Snapshot image identity");
-    for(const auto& a:s)require(a.type==VK_IMAGE_TYPE_3D&&a.extent.width==e.width&&a.extent.height==e.height&&a.extent.depth==e.depth&&a.samples==VK_SAMPLE_COUNT_1_BIT&&a.mip_levels==1&&a.array_layers==1&&a.usage==(VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_STORAGE_BIT),"Snapshot source shape");
+    for(const auto& a:s)require(a.type==VK_IMAGE_TYPE_3D&&a.extent.width==e.width&&a.extent.height==e.height&&a.extent.depth==e.depth&&a.samples==VK_SAMPLE_COUNT_1_BIT&&a.mip_levels==1&&a.array_layers==1&&(a.usage&VK_IMAGE_USAGE_SAMPLED_BIT),"Snapshot source shape");
     require(s[0].format==VK_FORMAT_R32_UINT&&s[0].flags==VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT&&s[0].format_count==2,"Snapshot mutable R32 source");
     require((s[0].formats[0]==VK_FORMAT_R32_UINT&&s[0].formats[1]==VK_FORMAT_E5B9G9R9_UFLOAT_PACK32)||(s[0].formats[1]==VK_FORMAT_R32_UINT&&s[0].formats[0]==VK_FORMAT_E5B9G9R9_UFLOAT_PACK32),"Snapshot allowed packed view");
     require(s[1].format==VK_FORMAT_R16_UNORM&&!s[1].flags&&!s[1].format_count,"Snapshot visibility source");
@@ -33,8 +33,8 @@ void validate(const std::array<NativeVolumeSnapshotSource,2>& s,const VkDescript
         l.maxPerStageResources>=5&&l.maxComputeWorkGroupInvocations>=64,"Snapshot device limits");
     const std::array<std::uint32_t,3> dimensions{e.width,e.height,e.depth};for(unsigned i=0;i<3;++i)require(l.maxComputeWorkGroupSize[i]>=4&&l.maxComputeWorkGroupCount[i]>=(dimensions[i]+3)/4,"Snapshot compute limits");
     require(c.memory.memoryTypeCount&&c.memory.memoryTypeCount<=VK_MAX_MEMORY_TYPES&&c.memory.memoryHeapCount&&c.memory.memoryHeapCount<=VK_MAX_MEMORY_HEAPS,"Snapshot memory metadata");bool found=false;
-    for(unsigned i=0;i<c.memory.memoryTypeCount;++i)if(pure(c.memory.memoryTypes[i].propertyFlags)&&c.memory.memoryTypes[i].heapIndex<c.memory.memoryHeapCount)found=true;
-    require(found,"Snapshot pure device-local memory unavailable");
+    for(unsigned i=0;i<c.memory.memoryTypeCount;++i)if(snapshot_memory(c.memory.memoryTypes[i].propertyFlags)&&c.memory.memoryTypes[i].heapIndex<c.memory.memoryHeapCount)found=true;
+    require(found,"Snapshot device-local memory unavailable");
 }
 }
 #define SNAPSHOT_FUNCTIONS(X) \
@@ -94,7 +94,14 @@ struct SnapshotStorage {
             VkImageFormatListCreateInfo list{};list.sType=VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO;list.viewFormatCount=static_cast<std::uint32_t>(formats.size());list.pViewFormats=formats.data();
             VkImageCreateInfo image{};image.sType=VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;image.pNext=i?nullptr:&list;image.flags=i?0:VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;image.imageType=VK_IMAGE_TYPE_3D;image.format=i?VK_FORMAT_R32_SFLOAT:VK_FORMAT_R32_UINT;image.extent=extent;image.mipLevels=image.arrayLayers=1;image.samples=VK_SAMPLE_COUNT_1_BIT;image.tiling=VK_IMAGE_TILING_OPTIMAL;image.usage=VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_STORAGE_BIT;checked(d.vkCreateImage(device,&image,nullptr,&images[i]),"Snapshot owned image");
             VkMemoryRequirements r{};d.vkGetImageMemoryRequirements(device,images[i],&r);require(r.size&&r.size<=NativeVolumeSnapshot::memory_byte_limit-allocated&&power_two(r.alignment)&&r.alignment<=NativeVolumeSnapshot::memory_byte_limit,"Snapshot allocation budget/requirements");allocated+=r.size;
-            unsigned type=VK_MAX_MEMORY_TYPES;for(unsigned n=0;n<caps.memory.memoryTypeCount;++n){const auto& t=caps.memory.memoryTypes[n];if((r.memoryTypeBits&(1u<<n))&&pure(t.propertyFlags)&&t.heapIndex<caps.memory.memoryHeapCount&&caps.memory.memoryHeaps[t.heapIndex].size>=r.size){type=n;break;}}
+            unsigned type=VK_MAX_MEMORY_TYPES;
+            for(unsigned n=0;n<caps.memory.memoryTypeCount;++n){
+                const auto& t=caps.memory.memoryTypes[n];
+                if(!(r.memoryTypeBits&(1u<<n))||!snapshot_memory(t.propertyFlags)||
+                   t.heapIndex>=caps.memory.memoryHeapCount||caps.memory.memoryHeaps[t.heapIndex].size<r.size)continue;
+                if(!(t.propertyFlags&VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)){type=n;break;}
+                if(type==VK_MAX_MEMORY_TYPES)type=n;
+            }
             require(type<VK_MAX_MEMORY_TYPES,"Snapshot owned memory type");VkMemoryAllocateInfo a{};a.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;a.allocationSize=r.size;a.memoryTypeIndex=type;checked(d.vkAllocateMemory(device,&a,nullptr,&memory[i]),"Snapshot owned allocation");checked(d.vkBindImageMemory(device,images[i],memory[i],0),"Snapshot owned binding");
             VkImageViewCreateInfo v{};v.sType=VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;v.image=images[i];v.viewType=VK_IMAGE_VIEW_TYPE_3D;v.format=image.format;v.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};checked(d.vkCreateImageView(device,&v,nullptr,&views[i]),"Snapshot owned output view");
             if(!i){VkImageViewUsageCreateInfo use{};use.sType=VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO;use.usage=VK_IMAGE_USAGE_SAMPLED_BIT;v.pNext=&use;v.format=VK_FORMAT_E5B9G9R9_UFLOAT_PACK32;checked(d.vkCreateImageView(device,&v,nullptr,&radiance_view),"Snapshot packed sampled output view");}

@@ -87,7 +87,6 @@ struct Material {
     AlphaMode alpha = AlphaMode::Opaque;
     float alpha_cutoff = 0.5f;
     bool double_sided = false, unlit = false;
-    std::string mtoon_json; // Full source metadata; surface stores the supported subset.
     std::shared_ptr<const MaterialSurface> surface;
     std::shared_ptr<const MToonMaterial> mtoon;
 };
@@ -98,7 +97,7 @@ struct MaterialCorrections {
 };
 struct Avatar {
     VrmVersion version = VrmVersion::V1;
-    std::string title, license;
+    std::string title;
     std::vector<std::string> authors, warnings;
     MaterialCorrections material_corrections;
     std::vector<Node> nodes;
@@ -150,7 +149,5 @@ struct ImportResult {
 // Avatar, so callers cannot accidentally render a partially validated model.
 ImportResult load_vrm_bytes(const std::vector<std::uint8_t>& bytes,
                             const ImportLimits& limits = {});
-ImportResult load_vrm(const std::filesystem::path& path,
-                     const ImportLimits& limits = {});
 
 } // namespace vrm

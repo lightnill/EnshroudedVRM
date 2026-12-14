@@ -47,7 +47,7 @@ std::shared_ptr<const TargetSnapshot> subject_target(const std::shared_ptr<const
 }
 std::shared_ptr<Snapshot> without_subject(const std::shared_ptr<const Snapshot>& saved,const std::string& subject){
  auto next=std::make_shared<Snapshot>();
- if(saved)for(const auto& target:saved->entries){if(target->window.current&&target->window.current->subject==subject)revoke(target);else next->entries.push_back(target);}
+ if(saved)for(const auto& target:saved->entries){if(target->window.current&&target->window.current->subject==subject)revoke(target);else if(admitted(*target))next->entries.push_back(target);}
  return next;
 }
 
@@ -165,7 +165,10 @@ void NativeToolSlots::disable_subject(const std::string& subject)noexcept {
  if(!enabled_)return;
  try{std::lock_guard<std::mutex> lock(control_mutex);if(control_owner!=this)return;
   const auto saved=std::atomic_load_explicit(&snapshot,std::memory_order_acquire);
-  if(subject_target(saved,subject))store_snapshot(without_subject(saved,subject));
+  if(auto target=subject_target(saved,subject)){
+   revoke(target); // Stop readers of older snapshots even if compacting the list fails.
+   try{store_snapshot(without_subject(saved,subject));}catch(...){}
+  }
  }catch(...){disable();}
 }
 void NativeToolSlots::retain_subjects(const std::vector<std::string>& subjects)noexcept {
@@ -182,7 +185,7 @@ void NativeToolSlots::clear()noexcept {try{std::lock_guard<std::mutex> lock(cont
 void NativeToolSlots::publish(const NativeOwnerMemory&memory,const NativeOwnerCandidate&owner,std::shared_ptr<const NativeAvatarPublication>pose,U source_generation)noexcept {
  if(!enabled_)return;
  try{if(!pose){disable_subject({});return;}
-  const auto subject=pose->subject;
+  const auto& subject=pose->subject;
   if(pose->source_instances!=owner.native_buffer||(!pose->tool_hands[0].valid&&!pose->tool_hands[1].valid)||
      ((!subject.empty()||pose->player_identity.account)&&!owner.account)||
      (owner.account&&(pose->player_identity.account!=owner.account||pose->player_identity.entity_id!=owner.entity_id||pose->player_identity.connection!=owner.connection))){disable_subject(subject);return;}
@@ -200,7 +203,7 @@ void NativeToolSlots::publish(const NativeOwnerMemory&memory,const NativeOwnerCa
   if(!call_patch.install(entry->target.publish_call_site,before,reinterpret_cast<std::uintptr_t>(&success_callback))){revoke_all(previous);store_snapshot({});log_event("tool-slots.success-hook-install-declined");return;}
   if(!control_owner)log_event("tool-slots.installed per-entity-client-publish-success");
   control_owner=this;
-  if(!guards_current(memory,entry->target)||!entry->window.authorize(std::move(pose),source_generation,memory.milliseconds())){
+  if(!guards_current(memory,entry->target)||!entry->window.authorize(pose,source_generation,memory.milliseconds())){
    store_snapshot(std::move(next));return;
   }
   next->entries.push_back(std::move(entry));
@@ -212,10 +215,10 @@ void NativeToolSlots::advance(const NativeOwnerMemory&memory,std::shared_ptr<con
  try{if(!pose){disable_subject({});return;}
   std::lock_guard<std::mutex> lock(control_mutex);if(control_owner!=this)return;
   const auto previous=std::atomic_load_explicit(&snapshot,std::memory_order_acquire);if(!previous)return;
-  const auto old=subject_target(previous,pose->subject);if(!old)return;
+  const auto old=subject_target(previous,pose->subject);if(!old||!admitted(*old))return;
   auto entry=std::make_shared<TargetSnapshot>(*old);entry->active=std::make_shared<std::atomic<bool>>(true);
   auto next=without_subject(previous,pose->subject);
-  if(!guards_current(memory,entry->target)||!entry->window.advance(std::move(pose),source_generation,memory.milliseconds())){
+  if(!guards_current(memory,entry->target)||!entry->window.advance(pose,source_generation,memory.milliseconds())){
    store_snapshot(std::move(next));return;
   }
   const auto serial=entry->window.current->serial;
@@ -229,7 +232,7 @@ void NativeToolSlots::advance(const NativeOwnerMemory&memory,std::shared_ptr<con
    std::string stages="tool-slots.callback-stages-ms guard,read,math,write,exit=";for(auto& ns:callback_stage_ns)stages+=std::to_string(double(ns.exchange(0))/300000000.0)+",";log_event(stages);
    if(callback_profile_frames>=1200)profile_callbacks.store(false,std::memory_order_relaxed);
   }
- }catch(...){disable();}
+ }catch(...){if(pose)disable_subject(pose->subject);}
 }
 #ifdef EVRM_NATIVE_TOOL_SLOTS_TESTING
 namespace {int test_owner;}

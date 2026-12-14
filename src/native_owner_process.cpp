@@ -4,6 +4,12 @@
 #include "native_owner_process.hpp"
 #include "native_owner_profile.hpp"
 #include "steam_game_build.hpp"
+#include "runtime_log.hpp"
+#include <atomic>
+#include <charconv>
+#ifdef EVRM_DEV_HELPER
+#include "native_preview_subject.hpp"
+#endif
 #include "sha256.hpp"
 #include <algorithm>
 #include <array>
@@ -59,18 +65,71 @@ NativeOwnerImage verify_disk(const std::filesystem::path& path,const Headers* lo
     const auto steam=read_steam_game_build(path);
     NativeOwnerImage result;result.size=headers.nt.OptionalHeader.SizeOfImage;result.timestamp=headers.nt.FileHeader.TimeDateStamp;result.sha256=digest;result.steam_build_id=steam.build_id;return result;
 }
-bool same_image(const NativeOwnerImage& a,const NativeOwnerImage& b){return a.base==b.base&&a.size==b.size&&a.timestamp==b.timestamp&&a.steam_build_id==b.steam_build_id&&a.sha256==b.sha256;}
+bool same_image(const NativeOwnerImage& a,const NativeOwnerImage& b){return a.base==b.base&&a.size==b.size&&a.timestamp==b.timestamp&&a.sha256==b.sha256;}
+#ifdef EVRM_DEV_HELPER
+void dev_tag_owner(NativeOwnerCandidate& candidate,const DevCaptureLifetime& origin)noexcept {candidate.dev_origin=origin;}
+void dev_tag_owner(std::vector<NativeOwnerCandidate>& candidates,const DevCaptureLifetime& origin)noexcept {
+    for(auto& candidate:candidates)dev_tag_owner(candidate,origin);
+}
+template<class Output,class Capture>bool dev_observe_owner(Output& output,Capture&& capture) {
+    DevCaptureLifetime origin(native_preview_subjects().observed_world_lifetime());
+    const bool accepted=capture();origin.across(native_preview_subjects().observed_world_lifetime());
+    dev_tag_owner(output,accepted?origin:DevCaptureLifetime{});return accepted;
+}
+#endif
+std::string owner_hex(U value){
+    char digits[16];
+    const auto end=std::to_chars(digits,digits+sizeof digits,value,16).ptr;
+    return "0x"+std::string(digits,end);
+}
+// Query mapping metadata only. No target reads, calls, lifetime changes or
+// admission decisions depend on attribution, which can race module unload.
+std::string owner_target(U value){
+    if(!value)return "target=null";
+    MEMORY_BASIC_INFORMATION page{};
+    if(!VirtualQuery(reinterpret_cast<const void*>(value),&page,sizeof page)||page.State!=MEM_COMMIT)
+        return "target=unknown";
+    if(page.Type!=MEM_IMAGE)return page.Type==MEM_PRIVATE?"target=private":"target=mapped";
+    const auto module=static_cast<HMODULE>(page.AllocationBase);
+    if(!module)return "target=unknown";
+    std::wstring path(32768,L'\0');
+    const auto n=GetModuleFileNameW(module,path.data(),static_cast<DWORD>(path.size()));
+    if(!n||n>=path.size())return "target=unknown";
+    path.resize(n);
+    const auto start=path.find_last_of(L"\\/")+1;
+    if(start>=n||n-start>255)return "target=unknown";
+    std::string name;
+    for(auto i=start;i<n;++i){
+        const auto c=path[i];
+        name+=((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='-'||c=='_')?char(c):'_';
+    }
+    return "target=image module="+name+" observed-rva="+owner_hex(value-reinterpret_cast<U>(module));
+}
 } // namespace
+detail::OwnerDiagnosticScope::~OwnerDiagnosticScope() noexcept {
+    static std::array<std::atomic_bool,std::tuple_size_v<NativeOwnerSystemObservations>> reported{};
+    for(std::size_t i=0;i<observations.size();++i){
+        const auto& event=observations[i];
+        if(!event.name||reported[i].exchange(true,std::memory_order_relaxed))continue;
+        log_event_lazy([&]{
+            return std::string("native-owner.system-function-mismatch system=")+event.name+
+                " expected-rva="+owner_hex(event.expected_rva)+" "+owner_target(event.observed);
+        });
+    }
+}
 NativeOwnerProcess::NativeOwnerProcess()noexcept{
+    Headers loaded;
     try{
-        const HMODULE module=GetModuleHandleW(nullptr);need(module!=nullptr,"current main module unavailable");const U base=reinterpret_cast<std::uintptr_t>(module);Headers loaded;
+        const HMODULE module=GetModuleHandleW(nullptr);need(module!=nullptr,"current main module unavailable");const U base=reinterpret_cast<std::uintptr_t>(module);
         need(read(base,&loaded.dos,sizeof loaded.dos),"current main DOS header unreadable");dos_valid(loaded.dos);
         need(base<=0x800000000000ULL-U(loaded.dos.e_lfanew)&&read(base+U(loaded.dos.e_lfanew),&loaded.nt,sizeof loaded.nt),"current main NT header unreadable");headers_valid(loaded);
         std::array<wchar_t,32768> path{};const DWORD length=GetModuleFileNameW(module,path.data(),static_cast<DWORD>(path.size()));need(length&&length<path.size(),"current main executable filename unavailable or truncated");
-        auto verified=verify_disk(std::filesystem::path(path.data()),&loaded,base);verified.base=base;image_=verified;supported_=verified.steam_build_id==native_owner_profile::steam_build_id;
-        if(supported_)reason_.clear();else set_reason(reason_,verified.steam_build_id?"installed Steam build unsupported":"installed Steam build ID unavailable");
+        auto verified=verify_disk(std::filesystem::path(path.data()),&loaded,base);verified.base=base;image_=verified;supported_=true;
     }catch(const Declined& error){set_reason(reason_,error.reason);}catch(...){set_reason(reason_,"current main executable attestation unavailable");}
-    // A known PE image may still supply diagnostics when the Steam build is unavailable.
+    // Preserve observations separately from image_, which conveys successful attestation.
+    if(!supported_ && loaded.nt.Signature==IMAGE_NT_SIGNATURE && loaded.nt.OptionalHeader.Magic==IMAGE_NT_OPTIONAL_HDR64_MAGIC){
+        try{reason_+=native_image_observation(loaded.nt.OptionalHeader.SizeOfImage,loaded.nt.FileHeader.TimeDateStamp);}catch(...){}
+    }
 }
 bool NativeOwnerProcess::read(std::uint64_t address,void* destination,std::size_t count)const noexcept{
     if(!destination||!count||count>65536||address<0x10000||address>=0x800000000000ULL||count>0x800000000000ULL-address)return false;
@@ -84,59 +143,58 @@ std::uint64_t NativeOwnerProcess::work_milliseconds()const noexcept{
 bool NativeOwnerProcess::capture(NativeOwnerCandidate& candidate,std::string& why,const NativeOwnerLimits& limits,NativeOwnerObservationStats* stats)const noexcept{
     if(stats){*stats={};stats->phase=NativeOwnerObservationPhase::adapter;stats->failure_location=NativeOwnerFailureLocation::validation;}
     if(!supported_){candidate={};set_reason(why,reason_.empty()?"current main executable is unsupported":reason_.c_str());return false;}
+    detail::OwnerDiagnosticScope diagnostic(limits);
     try{std::lock_guard<std::mutex> lock(cache_mutex_);
-        return cache_.capture(*this,image_,candidate,why,limits,stats);
+#ifdef EVRM_DEV_HELPER
+        return dev_observe_owner(candidate,[&]{return cache_.capture(*this,image_,candidate,why,diagnostic.limits,stats);});
+#else
+        return cache_.capture(*this,image_,candidate,why,diagnostic.limits,stats);
+#endif
     }
     catch(...){candidate={};set_reason(why,"owner observation synchronization failure");return false;}
 }
 bool NativeOwnerProcess::players(NativePlayerRoster& roster,std::string& why,const NativeOwnerLimits& limits)const noexcept{
     if(!supported_){roster={};set_reason(why,"current main executable is unsupported");return false;}
-    try{std::lock_guard<std::mutex> lock(cache_mutex_);return cache_.players(*this,image_,roster,why,limits);}
+    detail::OwnerDiagnosticScope diagnostic(limits);
+    try{std::lock_guard<std::mutex> lock(cache_mutex_);return cache_.players(*this,image_,roster,why,diagnostic.limits);}
     catch(...){roster={};set_reason(why,"player observation synchronization failure");return false;}
-}
-bool NativeOwnerProcess::capture_players(const std::vector<NativePlayerIdentity>& players,std::vector<NativeOwnerCandidate>& candidates,std::string& why,const NativeOwnerLimits& limits,NativeOwnerObservationStats* stats)const noexcept{
-    if(stats){*stats={};stats->phase=NativeOwnerObservationPhase::adapter;stats->failure_location=NativeOwnerFailureLocation::validation;}
-    if(!supported_){candidates.clear();set_reason(why,"current main executable is unsupported");return false;}
-    try{std::lock_guard<std::mutex> lock(cache_mutex_);
-        return cache_.capture_players(*this,image_,players,candidates,why,limits,stats);
-    }
-    catch(...){candidates.clear();set_reason(why,"player observation synchronization failure");return false;}
-}
-NativePlayerOwnerBatch NativeOwnerProcess::capture_available_players(const std::vector<NativePlayerIdentity>& players,std::string& why,const NativeOwnerLimits& limits,NativeOwnerObservationStats* stats)const noexcept{
-    if(stats){*stats={};stats->phase=NativeOwnerObservationPhase::adapter;stats->failure_location=NativeOwnerFailureLocation::validation;}
-    if(!supported_){set_reason(why,"current main executable is unsupported");return {};}
-    try{std::lock_guard<std::mutex> lock(cache_mutex_);
-        return cache_.capture_available_players(*this,image_,players,why,limits,stats);
-    }
-    catch(...){set_reason(why,"player observation synchronization failure");return {};}
 }
 NativePlayerOwnerBatch NativeOwnerProcess::capture_independent_players(const std::vector<NativePlayerIdentity>& players,std::string& why,const NativeOwnerLimits& limits,NativeOwnerObservationStats* stats)const noexcept{
     if(stats){*stats={};stats->phase=NativeOwnerObservationPhase::adapter;stats->failure_location=NativeOwnerFailureLocation::validation;}
     if(!supported_){set_reason(why,"current main executable is unsupported");return {};}
+    detail::OwnerDiagnosticScope diagnostic(limits);
     try{std::lock_guard<std::mutex> lock(cache_mutex_);
-        return cache_.capture_independent_players(*this,image_,players,why,limits,stats);
+#ifdef EVRM_DEV_HELPER
+        DevCaptureLifetime origin(native_preview_subjects().observed_world_lifetime());
+        auto batch=cache_.capture_independent_players(*this,image_,players,why,diagnostic.limits,stats);
+        origin.across(native_preview_subjects().observed_world_lifetime());
+        for(auto& row:batch.players)if(row.status==NativePlayerOwnerStatus::Ready)dev_tag_owner(row.candidate,origin);
+        return batch;
+#else
+        return cache_.capture_independent_players(*this,image_,players,why,diagnostic.limits,stats);
+#endif
     }
     catch(...){set_reason(why,"player observation synchronization failure");return {};}
-}
-bool NativeOwnerProcess::capture_player(const NativePlayerIdentity& player,NativeOwnerCandidate& candidate,std::string& why,const NativeOwnerLimits& limits,NativeOwnerObservationStats* stats)const noexcept{
-    if(stats){*stats={};stats->phase=NativeOwnerObservationPhase::adapter;stats->failure_location=NativeOwnerFailureLocation::validation;}
-    if(!supported_){candidate={};set_reason(why,"current main executable is unsupported");return false;}
-    try{std::lock_guard<std::mutex> lock(cache_mutex_);
-        return cache_.capture_player(*this,image_,player,candidate,why,limits,stats);
-    }
-    catch(...){candidate={};set_reason(why,"player observation synchronization failure");return false;}
 }
 bool NativeOwnerProcess::revalidate_players(std::vector<NativeOwnerCandidate>& candidates,std::string& why,const NativeOwnerLimits& limits,NativeOwnerObservationStats* stats,std::vector<std::uint8_t>* read_workspace)const noexcept{
     if(stats){*stats={};stats->phase=NativeOwnerObservationPhase::adapter;stats->failure_location=NativeOwnerFailureLocation::validation;}
     if(!supported_){candidates.clear();set_reason(why,"current main executable is unsupported");return false;}
     for(const auto& candidate:candidates)if(!same_image(candidate.image,image_)){candidates.clear();set_reason(why,"player owner batch image disagrees with attested current main");return false;}
+#ifdef EVRM_DEV_HELPER
+    return dev_observe_owner(candidates,[&]{return revalidate_native_player_owners(*this,candidates,why,limits,stats,read_workspace);});
+#else
     return revalidate_native_player_owners(*this,candidates,why,limits,stats,read_workspace);
+#endif
 }
 bool NativeOwnerProcess::revalidate(NativeOwnerCandidate& candidate,std::string& why,const NativeOwnerLimits& limits,NativeOwnerObservationStats* stats)const noexcept{
     if(stats){*stats={};stats->phase=NativeOwnerObservationPhase::adapter;stats->failure_location=NativeOwnerFailureLocation::validation;}
     if(!supported_){candidate={};set_reason(why,reason_.empty()?"current main executable is unsupported":reason_.c_str());return false;}
     if(!same_image(candidate.image,image_)){candidate={};set_reason(why,"owner candidate image disagrees with attested current main");return false;}
+#ifdef EVRM_DEV_HELPER
+    return dev_observe_owner(candidate,[&]{return revalidate_native_owner(*this,candidate,why,limits,stats);});
+#else
     return revalidate_native_owner(*this,candidate,why,limits,stats);
+#endif
 }
 bool NativeOwnerProcess::capture_menu(NativeMenuOwnerCandidate& candidate,std::string& why,const NativeOwnerLimits& limits)const noexcept{
     if(!supported_){candidate={};set_reason(why,reason_.empty()?"current main executable is unsupported":reason_.c_str());return false;}
@@ -166,7 +224,7 @@ bool match_native_owner_headers(const NativeOwnerHeaderBytes& disk,const NativeO
     }catch(const Declined& error){set_reason(why,error.reason);}catch(...){set_reason(why,"executable header comparison unavailable");}return false;
 }
 bool verify_native_owner_executable(const std::filesystem::path& path,NativeOwnerImage& image,std::string& why)noexcept{
-    image={};why.clear();try{image=verify_disk(path,nullptr,0);need(image.steam_build_id==native_owner_profile::steam_build_id,"installed Steam build unsupported or unavailable");return true;}catch(const Declined& error){set_reason(why,error.reason);}catch(...){set_reason(why,"executable disk verification unavailable");}image={};return false;
+    image={};why.clear();try{image=verify_disk(path,nullptr,0);return true;}catch(const Declined& error){set_reason(why,error.reason);}catch(...){set_reason(why,"executable disk verification unavailable");}image={};return false;
 }
 }
 }

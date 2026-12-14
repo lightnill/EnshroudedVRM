@@ -1,6 +1,5 @@
 #pragma once
 #include <vulkan/vulkan.h>
-#include <vulkan/vk_layer.h>
 #include <memory>
 #include "native_publication.hpp"
 #include "native_player_pose_owner.hpp"
@@ -13,9 +12,7 @@ class GraphicsState;
 struct NativePoseOwner;
 class AvatarRenderer {
 public:
-    AvatarRenderer(VkInstance, VkPhysicalDevice, VkDevice,
-                   PFN_vkGetInstanceProcAddr, PFN_vkGetDeviceProcAddr,
-                   PFN_vkSetDeviceLoaderData);
+    explicit AvatarRenderer(VkDevice);
     ~AvatarRenderer();
     bool enabled() const;
     ModMouthSupport mouth_support()const noexcept;
@@ -34,10 +31,6 @@ public:
     void retain_player_models(const std::vector<AvatarSubjectSelection>&)noexcept;
     bool before_present_players(VkQueue,const VkPresentInfoKHR&,GpuProbe&,GraphicsState&,
         bool& consumed_waits,std::uint64_t source_buffer_epoch,const std::vector<NativePlayerPoseOwner>&)noexcept;
-    // Called after metadata retirement and before native resource destruction.
-    // Waits for this renderer's synchronous use and releases dependent views.
-    void native_image_destroyed(VkImage) noexcept;
-    void native_swapchain_destroyed(VkSwapchainKHR) noexcept;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl;

@@ -35,13 +35,8 @@ public:
     ~NativeAvatarAssetStager();
     NativeAvatarUploadState update(VkQueue,std::uint32_t family,std::uint64_t generation,
         const std::shared_ptr<const vrm::Avatar>&,const std::shared_ptr<const NativeSkinAsset>& skin={})noexcept;
-    NativeAvatarUploadState update(VkQueue,std::uint32_t family,std::uint64_t generation,
-        const std::shared_ptr<const vrm::Avatar>&,const std::shared_ptr<const NativeSkinAsset>&,
-        const NativeSurfaceSelection&,const std::shared_ptr<NativeAvatarGpuAssets>& reuse={})noexcept;
     std::shared_ptr<NativeAvatarGpuAssets> ready(std::uint64_t,const std::shared_ptr<const vrm::Avatar>&)const noexcept;
     std::shared_ptr<NativeAvatarGpuAssets> take_ready(std::uint64_t,const std::shared_ptr<const vrm::Avatar>&)noexcept;
-    std::shared_ptr<NativeAvatarGpuAssets> ready(std::uint64_t,const std::shared_ptr<const vrm::Avatar>&,const NativeSurfaceSelection&)const noexcept;
-    std::shared_ptr<NativeAvatarGpuAssets> take_ready(std::uint64_t,const std::shared_ptr<const vrm::Avatar>&,const NativeSurfaceSelection&)noexcept;
     // Optional preparation only. A stable immutable request is part of job,
     // failure and publication identity; old overloads request no MToon work.
     // Retain the supported ready bank while optional preparation is pending or

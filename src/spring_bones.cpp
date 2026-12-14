@@ -614,6 +614,12 @@ SpringBones::SpringBones(const Avatar& avatar,SpringMotion motion):impl_(std::ma
     try{impl_->compile();}catch(const Invalid& e){impl_->error=e.why;impl_->joints.clear();}catch(const std::exception& e){impl_->error=e.what();impl_->joints.clear();}
 }
 SpringBones::~SpringBones()=default;
+#ifdef EVRM_DEV_HELPER
+SpringBones::SpringBones(std::unique_ptr<Impl> state):impl_(std::move(state)){}
+std::unique_ptr<SpringBones> SpringBones::observation_copy() const {
+    return std::unique_ptr<SpringBones>(new SpringBones(std::make_unique<Impl>(*impl_)));
+}
+#endif
 std::unique_ptr<SpringBones> make_optional_springs(const Avatar& avatar,SpringMotion motion)noexcept {
     try{return std::make_unique<SpringBones>(avatar,motion);}catch(...){return {};}
 }

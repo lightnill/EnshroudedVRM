@@ -19,8 +19,6 @@ inline bool equal_mod_settings(const ModSettings& a,const ModSettings& b)noexcep
 }
 bool valid_mod_settings(const ModSettings&)noexcept;
 // Scalar compatibility helpers: endpoint IDs are carried by immutable tickets.
-std::uint32_t pack_mod_settings(const ModSettings&)noexcept;
-ModSettings unpack_mod_settings(std::uint32_t)noexcept;
 enum class ModSettingsStatus:std::uint8_t {Missing,Loaded,Invalid,Unavailable,UnsupportedVersion};
 struct ModSettingsLoad {ModSettings settings{};ModSettingsStatus status=ModSettingsStatus::Unavailable;};
 ModSettingsLoad read_mod_settings(const std::filesystem::path&)noexcept;

@@ -58,6 +58,7 @@ struct NativePipelineState {
     bool shadow_compatible=false; // fixed-state observation only; never a first avatar witness
     std::uint32_t compute_bytes=0;
     std::array<std::uint8_t,32> compute_digest{};
+    NativeVolumeProducerContract volume_producer{};
     std::uint32_t mesh_bytes=0;
     std::array<std::uint8_t,32> mesh_digest{};
 };
@@ -181,6 +182,7 @@ class NativeState {
 public:
     NativeState();
     ~NativeState();
+    void log_table_peaks()const noexcept;
     NativeState(const NativeState&)=delete;
     NativeState& operator=(const NativeState&)=delete;
     void sampler_created(VkSampler,const VkSamplerCreateInfo&) noexcept;
@@ -206,6 +208,9 @@ public:
     void template_written(VkDescriptorSet,VkDescriptorUpdateTemplate,const void*) noexcept;
     void shader_created(VkShaderModule,const VkShaderModuleCreateInfo&) noexcept;
     void shader_destroyed(VkShaderModule) noexcept;
+#ifdef EVRM_DEV_HELPER
+    bool dev_shader_fingerprint(VkShaderModule,std::array<std::uint8_t,32>&)const noexcept;
+#endif
     void graphics_pipelines_created(std::uint32_t,const VkGraphicsPipelineCreateInfo*,const VkPipeline*) noexcept;
     void compute_pipelines_created(std::uint32_t,const VkComputePipelineCreateInfo*,const VkPipeline*) noexcept;
     void pipeline_destroyed(VkPipeline) noexcept;

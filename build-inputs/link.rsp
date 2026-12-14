@@ -15,8 +15,6 @@
 /PDB:build\enshrouded_vrm_runtime.pdb
 build\obj\runtime_bridge.obj
 build\obj\device_features.obj
-build\obj\command_trace.obj
-build\obj\command_trace_runtime.obj
 build\obj\deferred_rendering.obj
 build\obj\deferred_runtime.obj
 build\obj\gpu_probe.obj

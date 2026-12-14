@@ -188,9 +188,6 @@ void NativeSkinningGpu::prepare_surface(){
     for(unsigned i=0;i<2;++i){auto pi=info<VkComputePipelineCreateInfo>(VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO);pi.layout=out->layout;pi.stage=info<VkPipelineShaderStageCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO);pi.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;pi.stage.module=i?impl->modules[1]:out->module;pi.stage.pName=names[i];checked(c->fn<PFN_vkCreateComputePipelines>("vkCreateComputePipelines")(c->device,VK_NULL_HANDLE,1,&pi,nullptr,&out->pipelines[i]),"Surface skin pipeline");}
     impl->surface=std::move(out);
 }
-std::shared_ptr<NativeSkinGpuAsset> NativeSkinningGpu::asset(std::shared_ptr<const NativeSkinAsset> source){
-    return asset(std::move(source),false);
-}
 std::shared_ptr<NativeSkinGpuAsset> NativeSkinningGpu::asset(std::shared_ptr<const NativeSkinAsset> source,bool surface,const std::shared_ptr<NativeSkinGpuAsset>& reuse){
     require(!impl->c->uncertain()&&source&&bool(*source)&&source->vertices.size()<=2000000&&!source->layout->indices.empty(),"Invalid skin GPU asset");
     require(!reuse||(reuse->impl->owner==impl&&reuse->impl->source==source&&reuse->impl->uploaded),"Skin asset reuse ownership");
@@ -238,9 +235,6 @@ void NativeSkinningGpu::upload(VkCommandBuffer command,const std::shared_ptr<Nat
 }
 void NativeSkinningGpu::finish_upload(const std::shared_ptr<NativeSkinGpuAsset>& asset){
     require(asset&&asset->impl->owner==impl&&asset->impl->recorded&&!impl->c->uncertain(),"Skin upload completion ownership");asset->impl->uploaded=true;asset->impl->vertex_staging.reset();asset->impl->index_staging.reset();asset->impl->surface_staging.reset();
-}
-std::shared_ptr<NativeSkinGpuFrame> NativeSkinningGpu::frame(const std::shared_ptr<NativeSkinGpuAsset>& asset,const NativeSkinPose& pose,VkDescriptorBufferInfo prepared,std::shared_ptr<const NativeSkinGpuGeometry> previous,const vrm::MouthWeights& mouth_weights){
-    return frame(asset,pose,prepared,std::move(previous),mouth_weights,false);
 }
 std::shared_ptr<NativeSkinGpuFrame> NativeSkinningGpu::frame(const std::shared_ptr<NativeSkinGpuAsset>& asset,const NativeSkinPose& pose,VkDescriptorBufferInfo prepared,std::shared_ptr<const NativeSkinGpuGeometry> previous,const vrm::MouthWeights& mouth_weights,bool surface){
     auto c=impl->c;require(!c->uncertain()&&asset&&asset->impl->owner==impl&&asset->impl->uploaded&&pose&&pose.asset==asset->impl->source&&prepared.buffer&&prepared.offset==0&&prepared.range>=224&&prepared.range!=VK_WHOLE_SIZE,"Skin frame ownership/layout");

@@ -99,7 +99,7 @@
         auto& b=*r.bundle;
         const auto bound=metadata.observed_compute_bound_with_offsets(command);
         if(!bound.valid){b.invalid=true;b.snapshot_decline="compute-observation";mixed_notice("mixed compute observation unavailable","mixed-compute-unavailable");return;}
-        const auto producer=native_volume_producer(bound.pipeline.compute_bytes,bound.pipeline.compute_digest);
+        const auto producer=bound.pipeline.volume_producer;
         if(producer.stage!=NativeVolumeProducer::populate)return;
         b.snapshot_dispatch={x,y,z};
         if(b.snapshot_attempted){b.invalid=true;b.snapshot_decline="duplicate-populate";mixed_notice("mixed duplicate Populate declined","mixed-duplicate-populate");return;}

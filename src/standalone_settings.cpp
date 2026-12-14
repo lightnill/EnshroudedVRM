@@ -16,8 +16,8 @@ SettingsImportStatus import_one(const std::filesystem::path& source,const std::f
         if(source_attributes==INVALID_FILE_ATTRIBUTES) {
             const auto source_error=GetLastError();return source_error==ERROR_FILE_NOT_FOUND || source_error==ERROR_PATH_NOT_FOUND ? SettingsImportStatus::Missing : SettingsImportStatus::Declined;
         }
-        detail::StandaloneFile directory(source.parent_path(),true),file(source);
-        const auto parsed=read(source);
+        detail::StandaloneFile directory(source.parent_path(),true),file(directory.path()/source.filename());
+        const auto parsed=read(file.path());
         if(parsed.status==missing)return SettingsImportStatus::Missing;
         if(parsed.status!=loaded)return SettingsImportStatus::Declined;
         if(create(destination,parsed))return SettingsImportStatus::Imported;
@@ -30,9 +30,9 @@ SettingsImportResult migrate_standalone_settings(const std::filesystem::path& im
     try {
         if(import_root.empty() || state_root.empty() || !detail::local_standalone_path(state_root))return result;
         detail::StandaloneFile directory(state_root,true);
-        result.avatar=import_one(import_root/L"avatar-settings.json",state_root/L"avatar-settings.json",read_avatar_preferences,
+        result.avatar=import_one(import_root/L"avatar-settings.json",directory.path()/L"avatar-settings.json",read_avatar_preferences,
             [](const auto& path,const AvatarSettingsLoad& parsed){return create_avatar_preferences(path,parsed.preferences);},AvatarSettingsStatus::Missing,AvatarSettingsStatus::Loaded);
-        result.mod=import_one(import_root/L"mod-settings.json",state_root/L"mod-settings.json",read_mod_settings,
+        result.mod=import_one(import_root/L"mod-settings.json",directory.path()/L"mod-settings.json",read_mod_settings,
             [](const auto& path,const ModSettingsLoad& parsed){return create_mod_settings(path,parsed.settings);},ModSettingsStatus::Missing,ModSettingsStatus::Loaded);
     }catch(...){}
     return result;

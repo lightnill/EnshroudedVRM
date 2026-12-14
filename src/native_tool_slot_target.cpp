@@ -28,8 +28,8 @@ template<class T>T consumed(const NativeOwnerCandidate& owner,U address){
 }
 bool resolve_native_tool_slot_target(const NativeOwnerMemory&memory,const NativeOwnerCandidate&o,NativeToolSlotTarget&out,std::string&why)noexcept {
  out={};why.clear();try{namespace p=native_owner_profile;namespace e=p::ecsReadLayout;namespace s=p::serviceLayout;
-  need(o.image.base>=0x10000&&o.image.size==p::image_size&&o.image.timestamp==p::image_timestamp&&
-   o.image.steam_build_id==p::steam_build_id&&o.entity&&o.entity_id&&o.native_buffer&&!o.guards.empty(),"tool target has no supported owner");
+  need(o.image.base>=0x10000&&p::matches_image(o.image.timestamp,o.image.size)&&
+   o.entity&&o.entity_id&&o.native_buffer&&!o.guards.empty(),"tool target has no supported owner");
   NativeToolSlotTarget target;Reader m(memory,o.image,target);
   if(o.account||o.connection||o.player_infos||o.player_record){
    need(o.account&&o.connection&&o.player_infos&&o.entity_id<=16&&
@@ -67,11 +67,11 @@ bool resolve_native_tool_slot_target(const NativeOwnerMemory&memory,const Native
    else if(equipment)target.equipment_animation_sets=address;else target.client_ranged_weapon=address;
   }need(found==2&&target.client_slots&&target.render_transform,"unique client hand slot/transform storage unavailable");
   const auto systems=m.get<std::uint16_t>(o.registry+s::systemCountOffset,true);need(systems&&systems<=s::maximumSystems,"visual system count invalid");unsigned matches=0;
-  for(U i=0;i<systems;++i){const auto row=o.registry+s::systemsOffset+i*s::systemStride;if(m.get(row+40)!=o.image.base+0x3202b0)continue;
+  for(U i=0;i<systems;++i){const auto row=o.registry+s::systemsOffset+i*s::systemStride;if(m.get(row+40)!=o.image.base+p::toolSlotPublisher::dispatcherRva)continue;
    const auto descriptor=m.get(row);need(m.inside(descriptor,192),"visual system descriptor outside image");
-   need(m.text(m.get(descriptor),m.get(descriptor+8))=="update_animation_graph_slots_2"&&m.get(descriptor+16)==o.image.base+0x3202b0,"visual publisher full identity mismatch");
+   need(m.text(m.get(descriptor),m.get(descriptor+8))=="update_animation_graph_slots_2"&&m.get(descriptor+16)==o.image.base+p::toolSlotPublisher::dispatcherRva,"visual publisher full identity mismatch");
    ++matches;m.get(row,true);m.read(descriptor,192,true);m.text(m.get(descriptor),m.get(descriptor+8),true);
-   target.system_function_slot=row+40;target.original_function=o.image.base+0x324b10;target.publish_call_site=o.image.base+0x324ceb;target.entity_id=o.entity_id;
+   target.original_function=o.image.base+p::toolSlotPublisher::originalFunctionRva;target.publish_call_site=o.image.base+p::toolSlotPublisher::publishCallSiteRva;target.entity_id=o.entity_id;
   }need(matches==1,"client visual publisher absent or ambiguous");
   m.verify();out=std::move(target);return true;
  }catch(const std::exception&ex){try{why=ex.what();}catch(...){}}catch(...){try{why="tool target internal failure";}catch(...){}}

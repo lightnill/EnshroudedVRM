@@ -1,6 +1,6 @@
 std::vector<NativePlayerPoseOwner> NativeBackend::player_pose_owners(std::uint64_t epoch,const std::vector<AvatarSubjectSelection>& subjects)noexcept {
     try{std::lock_guard<std::mutex> lock(impl->mutex);
-        if(!impl->replacement||!impl->replacement_enabled||impl->disabled||impl->context.uncertain||!epoch||impl->metadata.buffer_epoch()!=epoch||subjects.size()>16){impl->player_observation_valid=false;impl->player_observations.clear();return {};}
+        if(!impl->replacement||!impl->replacement_enabled||impl->disabled||impl->context.uncertain||!epoch||impl->metadata.buffer_epoch()!=epoch||native_player_limit_exceeded(subjects.size())){impl->player_observation_valid=false;impl->player_observations.clear();return {};}
         std::vector<NativePlayerIdentity> identities;std::vector<std::string> names;
         for(const auto& s:subjects){
             const bool candidate=s.candidate&&s.candidate->model&&s.candidate->subject==s.subject&&s.candidate->generation==s.desired_generation;
@@ -72,7 +72,7 @@ NativeAvatarUploadState NativeBackend::prepare_player_model(VkQueue queue,std::u
         const auto* selection=impl->player_selection(candidate->subject);
         if(!selection||!selection->replacement_enabled||
             !((selection->candidate&&selection->candidate==candidate)||(selection->selection&&selection->selection==candidate)))return NativeAvatarUploadState::Idle;
-        if(!impl->player_models.count(candidate->subject)&&impl->player_models.size()>=16)return NativeAvatarUploadState::Failed;
+        if(!impl->player_models.count(candidate->subject)&&native_player_limit_exceeded(impl->player_models.size()+1))return NativeAvatarUploadState::Failed;
         auto& target=impl->player_models[candidate->subject]; // Allocate before the atomic activation callback.
         if(target.staged&&target.staged->generation==candidate->generation&&target.staged->model==candidate->model&&target.ready)return NativeAvatarUploadState::Ready;
         target.staged.reset();target.ready.reset();
@@ -83,8 +83,8 @@ NativeAvatarUploadState NativeBackend::prepare_player_model(VkQueue queue,std::u
         }
         if(impl->assets&&impl->assets->avatar()==candidate->model->asset&&!impl->assets->skin()&&!candidate->model->skin)return staged(impl->assets);
         if(impl->player_upload&&(impl->player_upload->subject!=candidate->subject||impl->player_upload->generation!=candidate->generation||impl->player_upload->model!=candidate->model))return NativeAvatarUploadState::Pending;
-        impl->queue=queue;impl->family=family;impl->initialize();impl->player_upload=candidate;
-        impl->ensure_asset_stager();const auto state=impl->asset_stager->update_candidate(queue,family,candidate->generation,candidate->model->asset,candidate->model->skin);
+        impl->queue=queue;impl->family=family;impl->initialize();impl->ensure_asset_stager();
+        impl->player_upload=candidate;const auto state=impl->asset_stager->update_candidate(queue,family,candidate->generation,candidate->model->asset,candidate->model->skin);
         if(state==NativeAvatarUploadState::Ready){auto ready=impl->asset_stager->take_ready(candidate->generation,candidate->model->asset);impl->player_upload.reset();if(!ready)return NativeAvatarUploadState::Failed;return staged(std::move(ready));}
         if(state==NativeAvatarUploadState::Failed)impl->player_upload.reset();
         return state;
@@ -117,7 +117,7 @@ bool NativeBackend::activate_player_model(const AvatarCandidate& candidate,bool(
 }
 void NativeBackend::retain_player_models(const std::vector<AvatarSubjectSelection>& subjects)noexcept {
     try{std::lock_guard<std::mutex> lock(impl->mutex);
-        if(subjects.size()>16)return;
+        if(native_player_limit_exceeded(subjects.size()))return;
         impl->players_managed=true;std::vector<std::string> retained;
         for(const auto& s:subjects)if(s.replacement_enabled&&s.model){retained.push_back(s.subject);
             const auto* old=impl->player_selection(s.subject);if(old&&!Impl::same_player(old->identity,s.identity))impl->tool_slots.disable_subject(s.subject);}

@@ -1,4 +1,4 @@
-EnshroudedVRM 0.6.4.2 — current bugs and incomplete features
+EnshroudedVRM 0.6.5 — current bugs and incomplete features
 
 This implementation is still buggy and incomplete. It is not at the intended
 quality/stability level. There is no Preview suffix in the release name.
@@ -9,6 +9,10 @@ Use 0.6.3 for Steam build 27063612. Keep each release’s files together.
 
 SHADERS / IMPORTER
 MToon and MToon + Outline support authored VRM features. Custom Unity shaders and arbitrary masks have limited support. Low-light shadow edges and bright highlights can look unnatural. For individual models, try Extended Fast Matte or Minimal.
+
+MToon supports render extents up to 16,777,216 pixels. At larger internal
+render extents, MToon is unavailable. 5120 x 2880 fits the pixel limit.
+5760 x 3240 and 8K (7680 x 4320) exceed it.
 
 16-bit PNGs decode into RGBA8; high-depth shading is not preserved.
 Large avatars may exhaust RAM/VRAM, stall or fail. F8 memory figures are estimates,

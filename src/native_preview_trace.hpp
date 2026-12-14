@@ -23,7 +23,7 @@ namespace evrm {
 // Diagnostic only. Neither a call path nor a matching buffer authorizes an
 // avatar replacement. This history carries no actor IDs, pointers or payloads.
 enum class NativePreviewTraceStage:std::uint8_t {Bindings=1,Inline=2,Submit=3};
-constexpr std::uint32_t native_preview_code_group_count=72636;
+constexpr auto native_preview_code_group_count=native_owner_profile::preview_code_group_count;
 inline unsigned native_preview_trace_path(std::uint32_t group)noexcept {
     if((group>=27501&&group<=27505))return 1;
     if((group>=6503&&group<=6509))return 2;
@@ -102,8 +102,7 @@ public:
 using NativePreviewTraceHistory=BasicNativePreviewTraceHistory<>;
 inline NativePreviewTraceHistory& native_preview_trace_history(){static NativePreviewTraceHistory value;return value;}
 inline void native_preview_trace_source(const NativeOwnerImage& image,std::uint64_t buffer,std::uint64_t context)noexcept {
-    if(image.size!=native_owner_profile::image_size||image.timestamp!=native_owner_profile::image_timestamp||
-       image.steam_build_id!=native_owner_profile::steam_build_id)return;
+    if(!native_owner_profile::matches_image(image.timestamp,image.size))return;
     native_preview_trace_history().configure(image.base,image.size,buffer,context);
 }
 template<class Trace,class Handoff>inline void retire_native_preview_trace(Trace& trace,Handoff& handoff,std::uint64_t buffer)noexcept{
@@ -120,7 +119,7 @@ inline void native_preview_trace_event(std::uint64_t buffer,NativePreviewTraceSt
     native_preview_handoff_gpu(buffer,stage!=NativePreviewTraceStage::Bindings,ticket.tick);
     const auto started=std::chrono::steady_clock::now();void* frames[48]{};const auto count=CaptureStackBackTrace(0,48,frames,nullptr);
     NativePreviewTraceSample sample;sample.stack_depth=count;
-    constexpr std::uint64_t table_rva=0x2897000,table_bytes=std::uint64_t(native_preview_code_group_count)*sizeof(RUNTIME_FUNCTION);
+    constexpr std::uint64_t table_rva=native_owner_profile::preview_function_table_rva,table_bytes=std::uint64_t(native_preview_code_group_count)*sizeof(RUNTIME_FUNCTION);
     static_assert(sizeof(RUNTIME_FUNCTION)==12,"supported Windows code-range metadata");
     for(unsigned i=0;i<count;++i){const auto pc=reinterpret_cast<std::uintptr_t>(frames[i]);if(pc<ticket.base||pc-ticket.base>=ticket.size)continue;
         DWORD64 image_base=0;const auto* entry=RtlLookupFunctionEntry(pc,&image_base,nullptr);if(!entry||image_base!=ticket.base)continue;

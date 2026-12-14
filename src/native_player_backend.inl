@@ -41,7 +41,7 @@ bool player_current(const NativeAvatarPublication& p)const {
     const auto snapshot=avatar_runtime_subjects();
     if(!snapshot&&(p.player_identity.account||!p.subject.empty()||p.assignment_generation))return false;
     const AvatarSubjectSelection* s=nullptr;
-    if(snapshot){if(snapshot->size()>16)return false;for(const auto& value:*snapshot)if(value.subject==p.subject){if(s)return false;s=&value;}}
+    if(snapshot){if(native_player_limit_exceeded(snapshot->size()))return false;for(const auto& value:*snapshot)if(value.subject==p.subject){if(s)return false;s=&value;}}
     else s=player_selection(p.subject);
     const auto found=player_models.find(p.subject);
     return s&&s->replacement_enabled&&s->model&&s->model->asset==p.asset&&
@@ -114,14 +114,6 @@ const void* player_owner_source()const noexcept {
     if(test_owner_source)return test_owner_source.get();
 #endif
     return owner_process.get();
-}
-NativePlayerOwnerBatch capture_available_player_owners(const std::vector<NativePlayerIdentity>& ids,std::string& reason,std::uint64_t budget=40,NativeOwnerObservationStats* stats=nullptr)const {
-    if(!budget)return {};
-    NativeOwnerLimits limits;limits.max_milliseconds=budget;
-#ifdef EVRM_NATIVE_BACKEND_TESTING
-    if(test_owner_source)return test_owner_source->capture_available_players(ids,reason,limits,stats);
-#endif
-    return owner_process?owner_process->capture_available_players(ids,reason,limits,stats):NativePlayerOwnerBatch{};
 }
 NativePlayerOwnerBatch capture_independent_player_owners(const std::vector<NativePlayerIdentity>& ids,std::string& reason,const NativeOwnerLimits& limits,NativeOwnerObservationStats* stats=nullptr)const {
     if(!limits.max_milliseconds||!limits.max_calls||!limits.max_bytes)return {};
@@ -215,12 +207,19 @@ void finish_player_submission(bool reconcile=true) {
 // Private opt-in test. Absent in an ordinary installation; it only withdraws
 // preparation for ninety seconds after a two-player proof first succeeds.
 struct PlayerFallbackTest {bool checked=false,enabled=false;std::uint64_t started=0;std::array<bool,9> reported{};} player_test;
+#ifdef EVRM_PLAYER_FALLBACK_FACTS
+// What each phase's log line said, kept for the development helper. Written where that line is written; nothing reads it back.
+std::array<DevFallbackPhase,9> player_test_rows{};std::uint64_t player_test_sequence=0;
+#endif
 static unsigned player_test_phase(std::uint64_t elapsed)noexcept{return elapsed<90000?unsigned(elapsed/10000):9u;}
 static unsigned player_test_decline(unsigned phase,bool local)noexcept{
     return (phase==1&&!local)||(phase==3&&local)?2u:(phase==5&&!local)||(phase==7&&local)?1u:0u;
 }
 void configure_player_test(const std::filesystem::path& state)noexcept{
     player_test={};player_test.checked=true;
+#ifdef EVRM_PLAYER_FALLBACK_FACTS
+    player_test_rows={};player_test_sequence=0;
+#endif
     try{if(state.empty())return;std::ifstream file(state/"multiplayer-fallback-test.txt",std::ios::binary|std::ios::ate);
         if(!file||file.tellg()<1||file.tellg()>64)return;const auto bytes=std::size_t(file.tellg());std::string text(bytes,'\0');file.seekg(0);file.read(text.data(),bytes);
         player_test.enabled=bool(file)&&text=="evrm-independent-fallback-test-v1\n";
@@ -230,6 +229,9 @@ void configure_player_test(const std::filesystem::path& state)noexcept{
 void report_player_test(const std::shared_ptr<Bundle>& root)noexcept{
     if(!player_test.enabled||!root||root->subjects.size()!=1||!root->common_bits||!root->common_gate||!root->player_test_marker[0])return;
     const auto phase=unsigned(root->player_test_marker[0]-1);if(phase>=9||player_test.reported[phase])return;
+#ifdef EVRM_PLAYER_FALLBACK_FACTS
+    if(player_test_rows[phase].examined!=UINT32_MAX)++player_test_rows[phase].examined;
+#endif
     try{
         std::array<unsigned,2> cpu{},gpu{},hidden{};bool valid=true;unsigned roles=0;NativeBodyMask expected;
         each_bundle(root,[&](const Bundle& b){if(!b.pose||!b.submitted||b.awaiting_submit_result||b.failed_submit||b.submitted_queue!=root->submitted_queue||!b.frame||b.frame->size<224||b.player_test_marker[0]!=root->player_test_marker[0]){valid=false;return;}
@@ -239,9 +241,17 @@ void report_player_test(const std::shared_ptr<Bundle>& root)noexcept{
             const auto* mask=static_cast<const unsigned*>(root->common_bits->mapped);
             for(unsigned n=0;n<4096;++n){if(gpu[side]==1)expected.words[n]|=b.body_mask.words[n];hidden[side]|=(mask[n]&b.body_mask.words[n])?1u:0u;}
         });
+#ifdef EVRM_PLAYER_FALLBACK_FACTS
+        if((!valid||roles!=3)&&player_test_rows[phase].unmatched!=UINT32_MAX)++player_test_rows[phase].unmatched;
+#endif
         if(!valid||roles!=3)return;const auto aggregate=static_cast<const unsigned*>(root->common_gate->mapped)[48];
         const bool match=!std::memcmp(expected.words.data(),root->common_bits->mapped,sizeof expected.words)&&aggregate==unsigned(gpu[0]||gpu[1]);
         player_test.reported[phase]=true;
+#ifdef EVRM_PLAYER_FALLBACK_FACTS
+        {auto& row=player_test_rows[phase];row.reported=true;row.elapsed_ms=std::uint32_t(std::min<std::uint64_t>(root->player_test_marker[1],UINT32_MAX));
+            for(unsigned side=0;side<2;++side){row.declined[side]=std::uint8_t(player_test_decline(phase,side==0));row.cpu[side]=std::uint8_t(cpu[side]!=0);row.gpu[side]=std::uint8_t(gpu[side]!=0);row.hidden[side]=std::uint8_t(hidden[side]!=0);}
+            row.aggregate=std::uint8_t(aggregate!=0);row.mask_match=match?1:0;++player_test_sequence;}
+#endif
         log_event("multiplayer-fallback.test phase="+std::to_string(phase)+" elapsed-ms="+std::to_string(root->player_test_marker[1])+" cpu-local="+std::to_string(cpu[0])+" gpu-local="+std::to_string(gpu[0])+" cpu-remote="+std::to_string(cpu[1])+" gpu-remote="+std::to_string(gpu[1])+" hidden-local="+std::to_string(hidden[0])+" hidden-remote="+std::to_string(hidden[1])+" aggregate="+std::to_string(aggregate)+" mask-match="+std::to_string(match)+" words=4096");
     }catch(...){}
 }
@@ -256,7 +266,7 @@ void initialize_player_commit() {
     player_commit=std::make_unique<NativePlayerCommit>(context.device,context.get,words.data(),words.size());
 }
 bool prepare_player_group(Recording& r,const std::vector<std::shared_ptr<Bundle>>& included) {
-    if(included.empty()||included.size()>16||r.bundle)return false;
+    if(included.empty()||native_player_limit_exceeded(included.size())||r.bundle)return false;
     NativeBodyMask united;
     for(const auto& b:included){if(!b||!b->body_bits||!b->frame||!b->subjects.empty())return false;
         for(std::size_t i=0;i<united.words.size();++i){if(united.words[i]&b->body_mask.words[i])return false;united.words[i]|=b->body_mask.words[i];}}
@@ -358,7 +368,17 @@ void submit_player_group(VkCommandBuffer command,Recording& r,bool shape,VkQueue
         const bool current=common&&b.pose&&!b.menu_preview&&b.pose->pose_owner&&player_current(*b.pose);
         bool verified=false;
         if(current){
-            checked.push_back(b.cpu_owner);
+            try{
+#ifdef EVRM_NATIVE_BACKEND_TESTING
+                if(test_before_owner_copy)test_before_owner_copy(b.cpu_owner);
+#endif
+                checked.push_back(b.cpu_owner);
+            }
+            catch(...){
+                decline_player_submission(b);
+                b.submitted=b.awaiting_submit_result=true;b.submitted_queue=submitted_queue;
+                return;
+            }
             {NativeSubmitStageScope scope(submit_timing,NativeSubmitStage::OwnerVerify);verified=verify_player_owners(checked,reason,work.remaining(),&stats);}
             work.charge(stats);clock_invalid=clock_invalid||stats.clock_regressed;
             if(!verified&&native_player_owner_shared_read_failed(b.cpu_owner,stats)&&player_submission)player_submission->shared_uncertain=true;
@@ -374,16 +394,22 @@ void submit_player_group(VkCommandBuffer command,Recording& r,bool shape,VkQueue
                 if(batch.valid&&!batch.proof.empty()&&batch.players.size()==1){auto& row=batch.players.front();
                     if(same_player(row.identity,b.pose->player_identity)&&row.status==NativePlayerOwnerStatus::Ready&&
                        !row.candidate.guards.empty()&&same_owner_selection(b.cpu_owner,row.candidate)&&work.available()){
-                        checked={row.candidate};stats={};
-                        verified=verify_player_owners(checked,reason,work.remaining(),&stats);work.charge(stats);clock_invalid=clock_invalid||stats.clock_regressed;
+                        try{checked.assign(1,row.candidate);}catch(...){checked.clear();}
+                        stats={};
+                        verified=!checked.empty()&&verify_player_owners(checked,reason,work.remaining(),&stats);
+                        work.charge(stats);clock_invalid=clock_invalid||stats.clock_regressed;
                         if(!verified&&(native_player_owner_shared_read_failed(row.candidate,stats)||native_player_owner_shared_compare_failed(row.candidate,stats))&&player_submission)player_submission->shared_uncertain=true;
                     }
                 }
             }
             if(unresolved_shared_change&&player_submission)player_submission->shared_uncertain=true;
             verified=verified&&checked.size()==1&&same_owner_selection(b.cpu_owner,checked.front())&&work.available();
-            if(verified){b.cpu_owner=checked.front();retain_player_observation(b.pose->player_identity,b.cpu_owner);++ready_owners;}
-            else{discard_player_observation(b.pose->player_identity);if(!reason.empty())owner_diagnostic("player-submission",stats);}
+            if(verified){
+                try{b.cpu_owner=checked.front();retain_player_observation(b.pose->player_identity,b.cpu_owner);}
+                catch(...){verified=false;}
+                if(verified)++ready_owners;
+            }
+            if(!verified){discard_player_observation(b.pose->player_identity);if(!reason.empty())owner_diagnostic("player-submission",stats);}
         }
         player_group_verified=verified;verified_players=verified?&checked:nullptr;
         b.visibility_clips=root->visibility_clips;b.gbuffer_clips=root->gbuffer_clips;

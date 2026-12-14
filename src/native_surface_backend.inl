@@ -70,7 +70,10 @@
                     surface_upload={};
                 }
             }
-            for(const auto& p:current){
+            for(const auto& p:current)try{
+#ifdef EVRM_NATIVE_BACKEND_TESTING
+                if(test_before_surface_selection)test_before_surface_selection(*p);
+#endif
                 auto* target=surface_target(*p);if(!target||!*target)continue;
                 const auto key=make_native_surface_selection(*p->asset,p->appearance.get());
                 const auto skin=p->skinning?p->skinning->asset:nullptr;
@@ -97,7 +100,7 @@
                     for(std::size_t i=0;i<p->asset->materials.size();++i)selection.push_back(native_mtoon_choice(avatar_material_preset(p->appearance.get(),i),avatar_material_outline_color(p->appearance.get(),i)));
                     surface_failures[p->subject]={p->assignment_generation,p->asset,skin,key,std::move(selection)};
                     try{report("MToon material preparation unavailable; keeping current avatar");}catch(...){}
-                    return;
+                    continue;
                 }
                 ensure_asset_stager();
                 if(!surface_stager)surface_stager=std::make_unique<NativeAvatarAssetStager>(context.device,context.get,set_loader,context.memory,limits.maxImageDimension2D,skinning_gpu,&context.uncertain,limits);
@@ -105,6 +108,10 @@
                 const auto state=surface_stager->update_mtoon(queue,family,surface_upload.ticket,p->asset,skin,key,request,*target);
                 if(state==NativeAvatarUploadState::Failed){surface_failures[p->subject]={p->assignment_generation,p->asset,skin,key,mtoon_failure_selection(request)};surface_upload={};}
                 return;
+            }catch(...){
+                // Model-specific selection/allocation precedes publishing the upload ticket.
+                // An existing GPU job must retire before the stager serves another subject.
+                if(context.uncertain||surface_upload.ticket)return;
             }
         }catch(...){/* Optional effects never revoke the current VRM. */}
     }

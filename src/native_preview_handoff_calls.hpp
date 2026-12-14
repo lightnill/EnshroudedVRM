@@ -60,11 +60,6 @@ public:
         const auto label=history_.render(source,supported,copied,tick);
         Scope scope(thread_.rendering,label);original(renderer,view,frame,target,payload);
     }
-    template<class F>void construct(F&& original,U builder,U context,U label,U flags,U dep,U tail,U tick){
-        const auto rendering=thread_.rendering;
-        original(builder,context,label,flags,dep,tail);
-        U task=0;if(scalar(add(builder,0x10),task))history_.enqueue(task,rendering,tick);
-    }
     template<class F>void execute(F&& original,U backend,U command,U task,U hints,U tick){
         const auto label=history_.execute(task,tick);
         WorkerScope scope(history_,thread_.working,label);original(backend,command,task,hints);

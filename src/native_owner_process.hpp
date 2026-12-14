@@ -21,10 +21,7 @@ public:
     bool supported() const noexcept{return supported_;}
     const std::string& reason() const noexcept{return reason_;}
     bool players(NativePlayerRoster&,std::string&,const NativeOwnerLimits& = {}) const noexcept;
-    bool capture_players(const std::vector<NativePlayerIdentity>&,std::vector<NativeOwnerCandidate>&,std::string&,const NativeOwnerLimits& = {},NativeOwnerObservationStats* stats=nullptr) const noexcept;
-    NativePlayerOwnerBatch capture_available_players(const std::vector<NativePlayerIdentity>&,std::string&,const NativeOwnerLimits& = {},NativeOwnerObservationStats* stats=nullptr) const noexcept;
     NativePlayerOwnerBatch capture_independent_players(const std::vector<NativePlayerIdentity>&,std::string&,const NativeOwnerLimits& = {},NativeOwnerObservationStats* stats=nullptr) const noexcept;
-    bool capture_player(const NativePlayerIdentity&,NativeOwnerCandidate&,std::string&,const NativeOwnerLimits& = {},NativeOwnerObservationStats* stats=nullptr) const noexcept;
     bool capture(NativeOwnerCandidate&,std::string&,const NativeOwnerLimits& = {},NativeOwnerObservationStats* stats=nullptr) const noexcept;
     // A nonnull allocation workspace is exclusively owned/serialized by its
     // caller. It is separate from capture's cache and never stores authority.
@@ -40,6 +37,18 @@ private:
     mutable NativeOwnerCache cache_;
 };
 namespace detail {
+// Declared before the cache lock. Destruction performs attribution and logging
+// after the lock is released, including early returns and unwinding.
+struct OwnerDiagnosticScope {
+    NativeOwnerSystemObservations observations{};
+    NativeOwnerLimits limits;
+    explicit OwnerDiagnosticScope(const NativeOwnerLimits& requested) noexcept:limits(requested){
+        limits.system_observations=&observations;
+    }
+    OwnerDiagnosticScope(const OwnerDiagnosticScope&)=delete;
+    OwnerDiagnosticScope& operator=(const OwnerDiagnosticScope&)=delete;
+    ~OwnerDiagnosticScope() noexcept;
+};
 // Pure comparison seam; it grants no loaded-image/process authority. Production
 // supplies actual_base privately from GetModuleHandleW(nullptr).
 struct NativeOwnerHeaderBytes {

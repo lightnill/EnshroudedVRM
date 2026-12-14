@@ -20,8 +20,6 @@
 /Fobuild\obj\
 .\src\runtime_bridge.cpp
 .\src\device_features.cpp
-.\src\command_trace.cpp
-.\src\command_trace_runtime.cpp
 .\src\deferred_rendering.cpp
 .\src\deferred_runtime.cpp
 .\src\gpu_probe.cpp

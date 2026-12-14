@@ -18,11 +18,11 @@ extern "C" __declspec(dllexport) VkResult VKAPI_CALL vkNegotiateLoaderLayerInter
 #include "avatar_device_request.hpp"
 #include "device_features.hpp"
 #include "native_mtoon_shade_features.hpp"
-#include "command_trace_runtime.hpp"
 #include "deferred_runtime.hpp"
 #include "native_backend.hpp"
 #include "native_clip_pipelines.hpp"
 #include "native_buffer_memory.hpp"
+#include "native_image_memory.hpp"
 #include "voice_inputs.hpp"
 #include "mod_settings_service.hpp"
 #include "native_preview_handoff.hpp"
@@ -32,6 +32,12 @@ extern "C" __declspec(dllexport) VkResult VKAPI_CALL vkNegotiateLoaderLayerInter
 #include "device_dispatch_cache.hpp"
 #include "debug_report_sources.hpp"
 #include "debug_report_service.hpp"
+#ifdef EVRM_DEV_HELPER
+#include "dev_helper_input.hpp"
+#include "dev_helper_state.hpp"
+#include "dev_helper_renderer.hpp"
+#include "dev_resource_signature.hpp"
+#endif
 #include <vulkan/vulkan.h>
 #include <vulkan/vk_layer.h>
 
@@ -87,7 +93,6 @@ struct DeviceState {
     std::shared_ptr<evrm::GpuProbe> probe;
     std::shared_ptr<evrm::GraphicsState> graphics;
     std::shared_ptr<evrm::AvatarRenderer> avatar;
-    std::shared_ptr<evrm::CommandTraceRuntime> trace;
     std::shared_ptr<evrm::DeferredRenderingRuntime> deferred;
     std::shared_ptr<evrm::NativeBackend> native;
     std::shared_ptr<evrm::ModOverlay> overlay;
@@ -97,8 +102,6 @@ struct DeviceState {
     std::mutex present_timing_mutex;
     double driver_present_ms=0,driver_present_max_ms=0;
     unsigned driver_present_samples=0;
-    std::mutex trace_pool_mutex;
-    std::unordered_map<VkCommandPool, uint32_t> trace_pools;
     std::mutex queue_table_mutex;
     std::map<VkQueue, std::shared_ptr<std::recursive_mutex>> queue_mutexes;
     std::map<VkQueue,std::uint32_t> queue_families;
@@ -166,12 +169,6 @@ template<class Function> void observe_graphics(const std::shared_ptr<DeviceState
     evrm::RuntimeHookSample timing(evrm::RuntimeHookKind::Graphics,&state->hook_timing);
     try { function(*state->graphics); }
     catch (...) { evrm::log_event("graphics.observation.failed"); }
-}
-template<class Function> void observe_trace(const std::shared_ptr<DeviceState>& state, Function function) noexcept {
-    if (!state || !state->trace) return;
-    evrm::RuntimeHookSample timing(evrm::RuntimeHookKind::Trace,&state->hook_timing);
-    try { function(*state->trace); }
-    catch (...) { evrm::log_event("command-trace.observation.failed"); }
 }
 template<class Function> void observe_native(const std::shared_ptr<DeviceState>& state, Function function) noexcept {
     if (!state || !state->native) return;
@@ -242,6 +239,10 @@ void native_before_forwarded_command(const std::shared_ptr<DeviceState>& state, 
         []()noexcept->const ForwardedCommand&{static const ForwardedCommand known=forwarded_command(ForwardedCall{__VA_ARGS__}.name);return known;}(), \
         ForwardedCall{__VA_ARGS__}.root_observed)
 void native_after_forwarded_command(const std::shared_ptr<DeviceState>& state,VkCommandBuffer command,const char* name) noexcept {
+#ifdef EVRM_DEV_HELPER
+    if(name&&std::strncmp(name,"vkCmdDraw",9)==0)evrm::dev_helper_record_command(command,false);
+    else if(name&&std::strncmp(name,"vkCmdDispatch",13)==0)evrm::dev_helper_record_command(command,true);
+#endif
     if(state&&state->native&&name&&std::strncmp(name,"vkCmdDraw",9)==0)
         timed_native(state,evrm::RuntimeHookKind::NativeWork,[&](auto& native){native.after_native_draw(command);});
 }
@@ -291,13 +292,6 @@ void native_begin_rendering(const std::shared_ptr<DeviceState>& state, VkCommand
         exact_next(command, info);
     }
 }
-uint32_t trace_pool_family(const std::shared_ptr<DeviceState>& state, VkCommandPool pool) noexcept {
-    try {
-        std::lock_guard<std::mutex> guard(state->trace_pool_mutex);
-        const auto found = state->trace_pools.find(pool);
-        return found == state->trace_pools.end() ? UINT32_MAX : found->second;
-    } catch (...) { return UINT32_MAX; }
-}
 std::shared_ptr<std::recursive_mutex> queue_mutex(const std::shared_ptr<DeviceState>& state, VkQueue queue) {
     std::lock_guard<std::mutex> guard(state->queue_table_mutex);
     auto& mutex = state->queue_mutexes[queue];
@@ -335,9 +329,6 @@ void log_device_capabilities(const std::shared_ptr<InstanceState>& parent, VkPhy
         append("independentBlend", features.independent_blend);
         append("dynamicRendering", features.dynamic_rendering);
         append("meshShader", features.mesh_shader);
-        append("descriptorBindingUniformBufferUpdateAfterBind", features.uniform_buffer_update_after_bind);
-        append("descriptorBindingStorageBufferUpdateAfterBind", features.storage_buffer_update_after_bind);
-        append("descriptorBindingUpdateUnusedWhilePending", features.update_unused_while_pending);
         append("descriptorBindingPartiallyBound", features.descriptor_binding_partially_bound);
         event += " base=" + std::to_string(features.p_enabled_features_present) +
                  " features2=" + std::to_string(features.features2_present) +
@@ -450,6 +441,7 @@ EVRM_EXPORT void VKAPI_CALL vkDestroySurfaceKHR(VkInstance instance,VkSurfaceKHR
 EVRM_EXPORT VkResult VKAPI_CALL vkCreateDevice(
     VkPhysicalDevice physical, const VkDeviceCreateInfo* info, const VkAllocationCallbacks* allocator, VkDevice* device) {
     if (!info || !device) return VK_ERROR_INITIALIZATION_FAILED;
+    if (evrm::vulkan_chain_has_cycle(info->pNext)) return VK_ERROR_INITIALIZATION_FAILED;
     auto chain = find_link<VkLayerDeviceCreateInfo>(info->pNext, VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO);
     const auto parent = instance_state(physical);
     if (!chain || !chain->u.pLayerInfo || !parent) return VK_ERROR_INITIALIZATION_FAILED;
@@ -505,39 +497,41 @@ EVRM_EXPORT VkResult VKAPI_CALL vkCreateDevice(
                             for (uint32_t i = 0; i < count; ++i) state->deferred_family_flags[i] = families[i].queueFlags;
                             state->deferred = std::make_shared<evrm::DeferredRenderingRuntime>();
                             evrm::log_event("deferred-rendering.enabled command-order-proof-only; no private preparation or suppression");
-                        }
+                        } else evrm::log_event_lazy([&] {
+                            return "deferred-rendering.declined reason=queue-family-count-changed count="+
+                                std::to_string(count)+" queried="+std::to_string(capacity);
+                        });
+                    } else if (get_families) {
+                        evrm::log_event_lazy([&] {
+                            return "deferred-rendering.declined reason=queue-family-count count="+
+                                std::to_string(count)+" limit="+std::to_string(state->deferred_family_flags.size());
+                        });
+                    } else {
+                        evrm::log_event("deferred-rendering.declined reason=queue-family-query-unavailable");
                     }
                 } else evrm::log_event("deferred-rendering.declined command coverage unavailable");
             }
         } catch (...) { evrm::log_event("deferred-rendering.initialization.failed"); }
         try {
-            wchar_t enabled[4]{}, directory[32768]{};
-            const auto flag_size = GetEnvironmentVariableW(L"ENSHROUDED_VRM_TRACE_COMMANDS", enabled, 4);
-            const auto directory_size = GetEnvironmentVariableW(L"ENSHROUDED_VRM_TRACE_DIR", directory, 32768);
-            if (startup.ready() && flag_size == 1 && enabled[0] == L'1' && directory_size && directory_size < 32768) {
-                state->trace = std::make_shared<evrm::CommandTraceRuntime>(std::filesystem::path(directory));
-                evrm::log_event("command-trace.enabled metadata-only; marker required");
-            }
-        } catch (...) { evrm::log_event("command-trace.initialization.failed"); }
-        try {
             if(startup.ready())state->probe = std::make_shared<evrm::GpuProbe>(parent->handle, physical, *device, parent->get_proc, next_get_proc, set_loader_data);
         } catch (...) { evrm::log_event("probe.initialization.failed; original rendering retained"); }
         try {
-            if(startup.ready())state->avatar = std::make_shared<evrm::AvatarRenderer>(parent->handle, physical, *device, parent->get_proc, next_get_proc, set_loader_data);
+            if(startup.ready())state->avatar = std::make_shared<evrm::AvatarRenderer>(*device);
         } catch (const std::exception& error) { evrm::log_event("avatar.initialization.failed " + std::string(error.what())); }
         try {
             const bool replacement=startup.ready();
-            const bool additive=false;
-            if(additive||replacement)
+            if(replacement)
                 evrm::log_event("native-additive.gate request-api="+std::to_string(parent->api_version)+" device-shape="+std::to_string(evrm::native_rendering_environment_supported(parent->api_version,features)));
-            if ((additive||replacement) && state->deferred && state->avatar && state->avatar->enabled() &&
+            if (replacement && state->deferred && state->avatar && state->avatar->enabled() &&
                 evrm::native_rendering_environment_supported(parent->api_version,features)) {
-                state->native=std::make_shared<evrm::NativeBackend>(parent->handle,physical,*device,parent->get_proc,next_get_proc,set_loader_data,startup.runtime_directory/L"shaders",true,replacement,
+                state->native=std::make_shared<evrm::NativeBackend>(parent->handle,physical,*device,parent->get_proc,next_get_proc,set_loader_data,startup.shaders_directory,true,replacement,
                     evrm::native_mtoon_shade_features_supported(features),
                     features.complete&&features.mesh_shader.available&&features.mesh_shader.enabled&&std::find(features.enabled_extensions.begin(),features.enabled_extensions.end(),"VK_EXT_mesh_shader")!=features.enabled_extensions.end(),&features,parent->api_version);
-                evrm::log_event(replacement?"native-replacement.enabled development-only; shared-commit; opaque-mask-only":"native-additive.enabled original-body-retained; invalid-history; opaque-mask-only");
+                evrm::log_event("native-replacement.enabled development-only; shared-commit; opaque-mask-only");
             }
-        } catch (...) { evrm::log_event("native-additive.initialization.failed original rendering retained"); }
+        } catch (const std::exception& error) {
+            evrm::log_event_lazy([&] { return std::string("native-additive.initialization.failed original rendering retained reason=")+error.what(); });
+        } catch (...) { evrm::log_event("native-additive.initialization.failed original rendering retained reason=unknown-exception"); }
         const auto inserted = state;
         {
             std::lock_guard<std::mutex> guard(state_mutex);
@@ -562,12 +556,20 @@ EVRM_EXPORT VkResult VKAPI_CALL vkCreateDevice(
 EVRM_EXPORT void VKAPI_CALL vkDestroyDevice(VkDevice device, const VkAllocationCallbacks* allocator) {
     const auto state = device_state(device);
     if (!state) return;
+#ifdef EVRM_DEV_HELPER
+    evrm::dev_helper_resources_retired_device(std::uint64_t(reinterpret_cast<std::uintptr_t>(device)));
+#endif
     AllQueueLocks queues(state);
     {
         std::lock_guard<std::mutex> guard(state_mutex);
         devices.erase(dispatch_key(device));
     }
     state->overlay.reset();
+    if(state->native){
+        state->native->state().log_table_peaks();
+        if(auto* memory=state->native->buffer_memory())memory->log_table_peaks();
+        if(auto* images=state->native->image_memory())images->log_table_peaks();
+    }
     state->native.reset();
     state->avatar.reset();
     state->probe.reset();
@@ -684,12 +686,48 @@ EVRM_EXPORT VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue queue, const VkPresent
         }catch(...){} // Diagnostic-only data never controls rendering.
     }
     observe(state, [&](evrm::GpuProbe& probe) { probe.finish_frame(); });
-    observe_trace(state, [&](evrm::CommandTraceRuntime& trace) { trace.finish_frame(frame); });
     present_cpu.finish();
     const auto present_started=std::chrono::steady_clock::now();
+#ifdef EVRM_DEV_HELPER
+    HWND helper_present_window=nullptr;std::uint64_t helper_present_admission=0,helper_present_chain=0,helper_present_creation=0;
+    const auto helper_present_device=std::uint64_t(reinterpret_cast<std::uintptr_t>(state->handle));
+    if(state->graphics&&state->overlay&&info&&info->swapchainCount==1&&info->pSwapchains)try{
+        const auto target=state->graphics->swapchain(info->pSwapchains[0]);helper_present_window=surface_window(state->parent,target.surface);
+        helper_present_admission=state->overlay->input_admission(target.swapchain);helper_present_chain=std::uint64_t(reinterpret_cast<std::uintptr_t>(target.swapchain));helper_present_creation=target.generation;
+        if(!evrm::dev_helper_bind_render_view(helper_present_window,helper_present_admission,helper_present_device,helper_present_chain,helper_present_creation))helper_present_admission=0;
+    }catch(...){}
+    // The helper's bookkeeping sits on both sides of the driver's call. Time the
+    // call alone, so driver-present-ms means the same in helper and ordinary builds.
+    evrm::dev_helper_presenting(frame,helper_present_device);
+    const auto driver_started=std::chrono::steady_clock::now();
+#else
     const auto driver_started=present_started;
+#endif
     const auto result=menu.stop==VK_SUCCESS?state->present(queue,presenting):menu.stop;
+#ifdef EVRM_DEV_HELPER
+    const auto driver_ended=std::chrono::steady_clock::now();
+    evrm::dev_helper_present(frame,GetTickCount64(),result,helper_present_window,helper_present_admission,helper_present_device,helper_present_chain,helper_present_creation,
+        std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(driver_ended.time_since_epoch()).count()));
+    const bool helper_due=state->graphics&&info&&info->swapchainCount==1&&info->pSwapchains&&evrm::dev_helper_renderer_due(GetTickCount64());
+    if(helper_due)try{
+        const auto target=state->graphics->swapchain(info->pSwapchains[0]);const auto depth=state->graphics->scene_depth();
+        evrm::dev_helper_observe_renderer(state->report_gpu,target,depth,GetTickCount64());
+        evrm::dev_helper_observe_timing(state->hook_timing,GetTickCount64());
+    }catch(...){}
+    // Read-only backend samples, each taken without waiting. One that comes
+    // back incomplete because something was busy is tried again at the next present.
+    if(state->native&&(helper_due||evrm::dev_helper_backend_due()))try{
+        evrm::NativePrivateReuseSample reuse;const bool sampled=state->native->private_reuse_sample(reuse);
+        const auto pool=[](const evrm::NativePrivateReusePool& p){return std::array<std::uint64_t,5>{p.available?1u:0u,p.created,p.reissued,p.idle,p.idle_bytes};};
+        evrm::dev_helper_observe_reuse(sampled,reuse.enabled,{pool(reuse.volume),pool(reuse.probe),pool(reuse.buffer)},GetTickCount64());
+        evrm::DevFallbackFact fallback;const bool judged=state->native->player_fallback_facts(fallback,GetTickCount64());
+        if(judged)evrm::dev_helper_observe_fallback(fallback);
+        evrm::dev_helper_backend_sampled(sampled&&judged&&reuse.volume.available&&reuse.probe.available&&reuse.buffer.available);
+    }catch(...){}
+    const auto present_elapsed=std::chrono::duration<double,std::milli>(driver_ended-driver_started).count();
+#else
     const auto present_elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-driver_started).count();
+#endif
     evrm::RuntimeHookSample post_present(evrm::RuntimeHookKind::PostPresent,&state->hook_timing);
     if(info&&state->overlay&&menu.stop==VK_SUCCESS)state->overlay->presented(menu,result);
     if(info&&state->overlay&&(result==VK_SUCCESS||result==VK_SUBOPTIMAL_KHR)&&info->swapchainCount==1&&info->pSwapchains){
@@ -748,7 +786,11 @@ void initialize_device_dispatch(DeviceState& state)noexcept {
 // packaging reads these bytes without loading the DLL; helper and unknown
 // flavors must never enter the normal distributable.
 EVRM_EXPORT const char* VKAPI_CALL evrmRuntimeBuildFlavor() {
+#ifdef EVRM_DEV_HELPER
+    return "EnshroudedVRM.RuntimeFlavor.helper-v1";
+#else
     return "EnshroudedVRM.RuntimeFlavor.normal-v1";
+#endif
 }
 
 EVRM_EXPORT PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance instance, const char* name) {

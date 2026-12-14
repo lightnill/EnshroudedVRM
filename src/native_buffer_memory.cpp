@@ -1,10 +1,10 @@
 #include "native_buffer_memory.hpp"
+#include "runtime_log.hpp"
 #include <array>
 #include <cmath>
 #include <limits>
 
 namespace evrm { namespace {
-constexpr std::size_t record_cap=4096;
 constexpr VkDeviceSize buffer_size_cap=VkDeviceSize(1)<<40;
 // Inputs are the still-live Vulkan creation structs from a successful call.
 // Inspect only known node bodies; buffer pNext is rejected without traversal.
@@ -46,14 +46,23 @@ bool ordinary_allocation(const VkMemoryAllocateInfo& info) noexcept {
     return true;
 }
 }
+void NativeBufferMemory::log_table_peaks()const noexcept{
+    try{
+        std::lock_guard<std::mutex> lock(mutex_);
+        memories_usage_.log_peak(log_event);
+        buffers_usage_.log_peak(log_event);
+    }catch(...){}
+}
 void NativeBufferMemory::memory_created(VkDeviceMemory handle,const VkMemoryAllocateInfo& info) noexcept {
     try{
         std::lock_guard<std::mutex> lock(mutex_);if(disabled_.load()||!handle)return;
         // Even an unsupported replacement must retire the old association.
         memories_.erase(handle);
         if(!ordinary_allocation(info))return;
-        if(memories_.size()>=record_cap||generation_==std::numeric_limits<std::uint64_t>::max()){disabled_=true;return;}
+        if(!memories_usage_.has_room(memories_.size(),log_event))return;
+        if(generation_==std::numeric_limits<std::uint64_t>::max()){disabled_=true;return;}
         memories_.emplace(handle,Memory{info.allocationSize,++generation_});
+        memories_usage_.observed(memories_.size());
     }catch(...){disabled_=true;}
 }
 void NativeBufferMemory::memory_destroyed(VkDeviceMemory handle) noexcept {
@@ -64,8 +73,10 @@ void NativeBufferMemory::buffer_created(VkBuffer handle,const VkBufferCreateInfo
         std::lock_guard<std::mutex> lock(mutex_);if(disabled_.load()||!handle)return;
         buffers_.erase(handle);
         if(info.sType!=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO||info.pNext||info.flags||!info.size||info.size>buffer_size_cap)return;
-        if(buffers_.size()>=record_cap||generation_==std::numeric_limits<std::uint64_t>::max()){disabled_=true;return;}
+        if(!buffers_usage_.has_room(buffers_.size(),log_event))return;
+        if(generation_==std::numeric_limits<std::uint64_t>::max()){disabled_=true;return;}
         Buffer buffer;buffer.size=info.size;buffer.generation=++generation_;buffers_.emplace(handle,buffer);
+        buffers_usage_.observed(buffers_.size());
     }catch(...){disabled_=true;}
 }
 void NativeBufferMemory::buffer_destroyed(VkBuffer handle) noexcept {

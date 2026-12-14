@@ -1,4 +1,5 @@
 #include "avatar_model.hpp"
+#include "runtime_log.hpp"
 #include "native_mtoon_forward.hpp"
 #include <cmath>
 #include "avatar_settings.hpp"
@@ -10,7 +11,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include <windows.h>
+#include "runtime_file_path.hpp"
 #include <array>
 #include <cwctype>
 #include <limits>
@@ -50,25 +51,23 @@ void cache_memory_usage(PreparedAvatar& model){
     model.retained_cpu_buffer_bytes=bytes.value;
 }
 }
-bool normalize_avatar_path(const std::string& input,std::string& output,bool require_file)noexcept {try{
-    if(!valid_avatar_path(input))return false;
+static const char* avatar_path_error(const std::string& input,std::string& output,bool require_file)noexcept {try{
+    if(!valid_avatar_path(input))return "Invalid avatar path";
     const auto path=std::filesystem::u8path(input);auto extension=path.extension().wstring();
     for(auto& c:extension)c=std::towlower(c);
-    if(extension!=L".vrm")return false;
-    std::array<wchar_t,32768> full{};const auto size=GetFullPathNameW(path.c_str(),DWORD(full.size()),full.data(),nullptr);
-    if(size<4||size>=full.size()||full[0]=='\\'||full[1]!=':')return false;
-    const wchar_t drive[]={full[0],L':',L'\\',0};const auto type=GetDriveTypeW(drive);
-    if(type==DRIVE_REMOTE||type==DRIVE_UNKNOWN||type==DRIVE_NO_ROOT_DIR)return false;
-    const std::wstring value(full.data(),size);
-    for(std::size_t n=3;n<=value.size();++n){if(n!=value.size()&&value[n]!=L'\\'&&value[n]!=L'/')continue;
-        const auto attributes=GetFileAttributesW(value.substr(0,n).c_str());
-        if(attributes==INVALID_FILE_ATTRIBUTES){if(!require_file&&n==value.size())break;return false;}
-        if(attributes&FILE_ATTRIBUTE_REPARSE_POINT)return false;
-        if(n!=value.size()&&!(attributes&FILE_ATTRIBUTE_DIRECTORY))return false;
-        if(n==value.size()&&(attributes&FILE_ATTRIBUTE_DIRECTORY))return false;}
-    auto result=std::filesystem::path(value).u8string();if(!valid_avatar_path(result))return false;
-    output=std::move(result);return true;
-}catch(...){return false;}}
+    if(extension!=L".vrm")return "Select a file with the .vrm extension";
+    detail::RuntimeDirectory parent(path.parent_path());
+    const auto resolved=parent.path()/path.filename();
+    if(!detail::runtime_avatar_target_allowed(path,resolved))return "Avatar path resolves to an unselected remote drive";
+    bool missing=false;
+    if(!detail::runtime_file_status(resolved,missing))return "Select a regular VRM file";
+    if(missing&&require_file)return "Cannot access this avatar path";
+    auto result=resolved.u8string();if(!valid_avatar_path(result))return "Normalized avatar path is invalid";
+    output=std::move(result);return nullptr;
+}catch(...){return "Cannot normalize this avatar path";}}
+bool normalize_avatar_path(const std::string& input,std::string& output,bool require_file)noexcept {
+    return !avatar_path_error(input,output,require_file);
+}
 AvatarLoadResult prepare_avatar_bytes(const std::vector<std::uint8_t>& bytes,const std::string& path)noexcept {try{
     if(!valid_avatar_path(path))return {{},"Choose a local VRM file"};
     auto imported=vrm::load_vrm_bytes(bytes);if(!imported)return {{},imported.error};
@@ -96,11 +95,14 @@ AvatarLoadResult prepare_avatar_bytes(const std::vector<std::uint8_t>& bytes,con
     const auto pose=vrm::retarget(*result->asset,rest);if(!pose)return {{},"Avatar rest pose: "+pose.error};
     auto skin=std::make_shared<const NativeSkinAsset>(make_native_skin_asset(*result->asset,pose));
     if(!*skin)return {{},"Avatar skin: "+skin->error};
-    result->skin=std::move(skin);cache_memory_usage(*result);return {std::move(result),{}};
+    result->skin=std::move(skin);cache_memory_usage(*result);
+    for(const auto& warning:result->asset->warnings)
+        log_event_lazy([&]{return "avatar.limitation model="+result->name+" "+warning;});
+    return {std::move(result),{}};
 }catch(const std::bad_alloc&){return {{},"Out of memory"};}
 catch(const std::exception& error){return {{},error.what()};}catch(...){return {{},"Avatar preparation failed"};}}
 AvatarLoadResult load_prepared_avatar(const std::string& path)noexcept {try{
-    std::string normalized;if(!normalize_avatar_path(path,normalized))return {{},"Choose an existing local VRM file"};
+    std::string normalized;if(const auto* error=avatar_path_error(path,normalized,true))return {{},error};
     struct File {HANDLE value=INVALID_HANDLE_VALUE;~File(){if(value!=INVALID_HANDLE_VALUE)CloseHandle(value);}} file;
     file.value=CreateFileW(std::filesystem::u8path(normalized).c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
     FILE_ATTRIBUTE_TAG_INFO attributes{};LARGE_INTEGER length{};const vrm::ImportLimits limits;
@@ -109,7 +111,7 @@ AvatarLoadResult load_prepared_avatar(const std::string& path)noexcept {try{
     if(std::uint64_t(length.QuadPart)>limits.file_bytes)return {{},"VRM file exceeds decoder byte range"};
     std::vector<std::uint8_t> bytes(std::size_t(length.QuadPart));DWORD count=0;
     if(!ReadFile(file.value,bytes.data(),DWORD(bytes.size()),&count,nullptr)||count!=bytes.size())return {{},"Cannot read the complete VRM file"};
-    return prepare_avatar_bytes(bytes,normalized);
+    return prepare_avatar_bytes(bytes,detail::runtime_handle_path(file.value).u8string());
 }catch(const std::bad_alloc&){return {{},"Out of memory"};}
 catch(const std::exception& error){return {{},error.what()};}catch(...){return {{},"Avatar loading failed"};}}
 }

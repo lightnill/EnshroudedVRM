@@ -4,14 +4,13 @@ void build_meshes(const tinygltf::Model&model,const Json&doc,Avatar&avatar,const
     MouthImporter mouth(model,doc,avatar,limits);std::size_t mesh_index=0;
     struct BindingSummary {std::size_t count=0;std::uint16_t max_joint=0;};
     std::vector<std::vector<BindingSummary>> bindings;
-    std::size_t source_visits=0;bool morphs=false,repaired_uvs=false,reconstructed_normals=false;
+    std::size_t source_visits=0;bool morphs=false,reconstructed_normals=false;
     constexpr auto absent=std::numeric_limits<std::uint32_t>::max();
     for(const auto&source:model.meshes){
         for(double w:source.weights)require(w==0,"Nonzero default morph weights are not implemented");
         Mesh mesh;std::vector<BindingSummary> mesh_bindings;std::size_t primitive_index=0;
         for(const auto&p:source.primitives){
             require(p.mode==-1||p.mode==4,"Only triangle primitives are supported");
-            require(p.extensions.empty(),"Compressed/extended mesh primitives are not implemented");
             require(p.attributes.count("POSITION"),"Mesh needs POSITION");
             const int position=p.attributes.at("POSITION");
             const auto&position_accessor=indexed(model.accessors,position,"position accessor");
@@ -67,16 +66,16 @@ void build_meshes(const tinygltf::Model&model,const Json&doc,Avatar&avatar,const
             visit_accessor(model,position,TINYGLTF_TYPE_VEC3,true,[&](std::size_t i,const auto&row){
                 if(remap[i]!=absent)for(int c=0;c<3;++c)primitive.vertices[remap[i]].position[c]=static_cast<float>(row[c]);
             });
-            if(normal>=0)visit_accessor(model,normal,TINYGLTF_TYPE_VEC3,false,[&](std::size_t i,const auto&row){
+            if(normal>=0)visit_accessor(model,normal,TINYGLTF_TYPE_VEC3,true,[&](std::size_t i,const auto&row){
                 if(remap[i]==absent)return;
                 auto&out=primitive.vertices[remap[i]].normal;
                 const auto length=std::hypot(row[0],row[1],row[2]);
                 if(std::isfinite(length)&&length>0)for(int c=0;c<3;++c)out[c]=static_cast<float>(row[c]/length);
             });
             const auto cosine=std::cos(texture_uv.rotation),sine=std::sin(texture_uv.rotation);
-            if(uv>=0)visit_accessor(model,uv,TINYGLTF_TYPE_VEC2,false,[&](std::size_t i,const auto&row){
+            if(uv>=0)visit_accessor(model,uv,TINYGLTF_TYPE_VEC2,true,[&](std::size_t i,const auto&row){
                 if(remap[i]==absent)return;
-                auto u=row[0],w=row[1];if(!std::isfinite(u)||!std::isfinite(w)){u=w=0;repaired_uvs=true;}
+                const auto u=row[0],w=row[1];
                 const double transformed[2]={texture_uv.offset[0]+cosine*texture_uv.scale[0]*u-sine*texture_uv.scale[1]*w,
                     texture_uv.offset[1]+sine*texture_uv.scale[0]*u+cosine*texture_uv.scale[1]*w};
                 for(int c=0;c<2;++c){
@@ -126,7 +125,6 @@ void build_meshes(const tinygltf::Model&model,const Json&doc,Avatar&avatar,const
     }
     require(drawable&&avatar.vertex_count>0&&avatar.triangle_count>0,"No drawable VRM geometry");
     if(reconstructed_normals)avatar.warnings.push_back("Reconstructed missing or invalid mesh normals from triangle geometry.");
-    if(repaired_uvs)avatar.warnings.push_back("Nonfinite UV coordinates replaced with a finite fallback; texture placement may differ.");
     mouth.finish(avatar);
     if(morphs)avatar.warnings.push_back(avatar.mouth?"Only standard mouth morphs are supported; other expressions are deferred.":"Expressions and morph targets are deferred; base geometry imported.");
 }

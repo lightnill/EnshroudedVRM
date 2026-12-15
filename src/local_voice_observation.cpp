@@ -32,7 +32,7 @@ std::uint64_t thread_cycles()noexcept {
 bool local_voice_identity_supported(const VoiceSourceIdentity& identity)noexcept {
     static constexpr std::array<std::uint8_t,16> prologue{{
         0x48,0x83,0xec,0x38,0x44,0x8b,0x49,0x08,0x4c,0x8b,0xd2,0x49,0x8b,0x40,0x08,0x33}};
-    static constexpr std::array<std::uint8_t,5> call{{0xe8,0x7f,0x9e,0xc6,0xff}};
+    static constexpr std::array<std::uint8_t,5> call{{0xe8,0x1f,0x9e,0xc6,0xff}};
     return native_owner_profile::matches_image(identity.timestamp,identity.image_bytes)&&identity.encoder_prologue==prologue&&identity.encoder_call==call;
 }
 VoiceFrameSummary summarize_voice_frame(std::uint32_t channels,const float* samples,std::size_t count)noexcept {

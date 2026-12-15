@@ -322,9 +322,9 @@ void service_owners(Reader& m,Image& image,NativeOwnerCandidate& candidate,bool 
     const char* ui_services[]={"BasicPlayerInfos","CharacterPresetRegistry","LocalPlayerData","g38_items::ItemRegistry","G38UiPlayData"};
     struct System {U descriptor,function;const char* name;const char* const* names;unsigned reads,writes,ordinal,owner;};
     const System contracts[]={
-        {0x1e3ceb0,0x38dd30,"render_equipment_models_ag2",equipment_services,5,1,5,0},
-        {0x1e3c7c0,0x38d770,"local_player_hide",hide_services,2,0,1,1},
-        {0x1e3ca10,0x38d8d0,"local_player_ui_render_setup",ui_services,4,1,2,1}};
+        {0x1e3cf30,0x38dd30,"render_equipment_models_ag2",equipment_services,5,1,5,0},
+        {0x1e3c840,0x38d770,"local_player_hide",hide_services,2,0,1,1},
+        {0x1e3ca90,0x38d8d0,"local_player_ui_render_setup",ui_services,4,1,2,1}};
     static_assert(std::size(contracts)==std::tuple_size_v<NativeOwnerSystemObservations>);
     const auto metadata=m.guards.size();
     for(const auto& contract:contracts){const U descriptor=add(image.image.base,contract.descriptor),function=add(image.image.base,contract.function);
@@ -379,8 +379,8 @@ void model_allocation(Reader& m,Image& image,const std::vector<std::uint32_t>& h
     // Current wrapper is exactly 12 bytes: pointer owner + low-flag-free index.
     auto wrapper=m.span(add(c.writer,8),12);U owner=get<U>(wrapper,0);auto index=get<std::uint32_t>(wrapper,8);need(index<=65535&&range(owner,0x290),"current writer resource wrapper invalid");
     U table=m.scalar(add(owner,0x268)),count=m.scalar(add(owner,0x270)),dims=m.scalar(add(owner,0x280)),dimension_count=m.scalar(add(owner,0x288));need(count&&count<=65535&&dimension_count==count&&index<count&&range(table,count*8)&&range(dims,count*16),"resource table dimensions/bounds mismatch");
-    U device=m.scalar(add(owner,8));need(range(device,0x280),"resource GPU device invalid");U interface=m.scalar(add(device,0x278));need(range(interface,8),"GPU backend interface invalid");U vtable=m.scalar(interface);need(image.inside(add(image.image.base,0x1e047c0),0x68)&&vtable==add(image.image.base,0x1e047c0),"GPU backend vtable mismatch");
-    U thunk=m.scalar(add(vtable,0x60));need(thunk==add(image.image.base,0xff7370)&&image.code(thunk),"GPU buffer constructor thunk mismatch");c.resource_object=m.scalar(add(table,U(index)*8));auto dimension=m.span(add(dims,U(index)*16),16),prefix=m.span(c.resource_object,32);U size=get<U>(prefix,8),buffer=get<U>(prefix,24);auto usage=get<std::uint32_t>(prefix,16);
+    U device=m.scalar(add(owner,8));need(range(device,0x280),"resource GPU device invalid");U interface=m.scalar(add(device,0x278));need(range(interface,8),"GPU backend interface invalid");U vtable=m.scalar(interface);need(image.inside(add(image.image.base,0x1e04840),0x68)&&vtable==add(image.image.base,0x1e04840),"GPU backend vtable mismatch");
+    U thunk=m.scalar(add(vtable,0x60));need(thunk==add(image.image.base,0xff7440)&&image.code(thunk),"GPU buffer constructor thunk mismatch");c.resource_object=m.scalar(add(table,U(index)*8));auto dimension=m.span(add(dims,U(index)*16),16),prefix=m.span(c.resource_object,32);U size=get<U>(prefix,8),buffer=get<U>(prefix,24);auto usage=get<std::uint32_t>(prefix,16);
     need(get<std::uint32_t>(prefix,0)==0x50001,"native buffer object tag mismatch");need(size==total&&size==get<U>(dimension,0)&&usage==0x13&&usage==get<std::uint32_t>(dimension,8),"native buffer size/usage mismatch");need(buffer,"native buffer is zero");c.native_buffer=buffer;c.native_buffer_bytes=size;
 }
 void models_and_buffer(Reader& m,Image& image,const Bytes& equipment,NativeOwnerCandidate& c){

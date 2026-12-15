@@ -1,7 +1,7 @@
 #pragma once
 /*
-Build27234833 profile re-derived from the exact original executable.
-See fixtures/27234833/pe-facts.json in the private port packet.
+Build27410447 profile re-derived from the exact original executable.
+See port/pe-facts.json in the private port packet.
 Owner/registry/service layouts adapted from ShroudForge commit
 46b59da1b3642f91fee3808c513efb996ec33f23.
 Original layout evidence SHA256: 21902ba7f80435b48f35133901120cba612b6f8f9fb0a686354b2960bcd5c663
@@ -30,27 +30,27 @@ SOFTWARE.
 */
 #include <cstdint>
 namespace evrm { namespace native_owner_profile {
-inline constexpr std::uint64_t image_size = 44548096;
-inline constexpr std::uint32_t image_timestamp = 1796740897;
+inline constexpr std::uint64_t image_size = 44310528;
+inline constexpr std::uint32_t image_timestamp = 1797334255;
 inline constexpr bool matches_image(std::uint32_t timestamp,std::uint64_t bytes)noexcept {
     return timestamp==image_timestamp&&bytes==image_size;
 }
-inline constexpr std::uint32_t preview_code_group_count = 72636;
+inline constexpr std::uint32_t preview_code_group_count = 72631;
 inline constexpr std::uint32_t preview_function_table_rva = 0x2897000;
 namespace toolSlotPublisher {
 inline constexpr std::uint32_t dispatcherRva = 0x3202b0;
 inline constexpr std::uint32_t originalFunctionRva = 0x324b10;
 inline constexpr std::uint32_t publishCallSiteRva = 0x324ceb;
 }
-inline constexpr std::uint32_t steam_build_id = 27234833;
-inline constexpr unsigned char image_sha256[32] = {0x59,0x8f,0x09,0x73,0xa2,0xbc,0x57,0x52,0xf0,0xe9,0xce,0x1f,0x70,0xa5,0xfc,0xcb,0xe1,0x38,0x7f,0x9b,0x9a,0x0a,0x19,0x10,0x0b,0x8a,0xa8,0x0d,0xab,0xdf,0x21,0xd6};
+inline constexpr std::uint32_t steam_build_id = 27410447;
+inline constexpr unsigned char image_sha256[32] = {0x18,0x9a,0x2b,0x13,0x0a,0x91,0xeb,0xcd,0x87,0xa5,0x73,0x5c,0x48,0xe5,0x4e,0xc6,0xf6,0xe2,0x9f,0x8c,0x91,0xdb,0x6d,0x49,0xc3,0xfe,0xce,0x67,0x2a,0xdd,0x84,0x78};
 namespace ownerLayout {
 inline constexpr std::uint64_t rootObjectRva = 33832112;
-inline constexpr std::uint64_t rootVtableRva = 31088472;
+inline constexpr std::uint64_t rootVtableRva = 31088600;
 inline constexpr std::uint64_t clientPointerOffset = 600;
-inline constexpr std::uint64_t clientVtableRva = 31088408;
+inline constexpr std::uint64_t clientVtableRva = 31088536;
 inline constexpr std::uint64_t controllerPointerOffset = 219360;
-inline constexpr std::uint64_t controllerVtableRva = 31089232;
+inline constexpr std::uint64_t controllerVtableRva = 31089360;
 inline constexpr std::uint64_t controllerClientBackPointerOffset = 40;
 inline constexpr std::uint64_t controllerMainOwnerOffset = 440;
 }
@@ -1647,11 +1647,11 @@ inline constexpr ReflectedType types[] = {
 namespace evrm { namespace native_owner_profile { namespace playerIdentity {
 // Exact-image producer/getter/helper and typed accountIdHash consumer anchors.
 // Original provenance: multiplayer-ownership-20261102/identity/{FINDINGS.md,account-key-proof.json}.
-// Revalidated for build27234833. See playerIdentityPins in the archived pe-facts.json.
+// Revalidated for build27410447. See playerIdentityPins in the archived pe-facts.json.
 struct CodePin {std::uint64_t rva;const unsigned char* bytes;std::uint32_t size;};
 inline constexpr unsigned char pin0[]={0x48,0x8d,0x81,0xb8,0x2c,0x0,0x0,0xc3};
 inline constexpr unsigned char pin1[]={0x8b,0x11,0x8b,0xc2,0x83,0xe0,0x3f,0x48,0x8d,0x1c,0x80,0x48,0xc1,0xe3,0x5,0x85,0xd2,0xf,0x84,0xd6,0x0,0x0,0x0,0x89,0x94,0x2b,0xbc,0x2c,0x0,0x0,0xe8,0x26,0x7d,0x0,0x0,0x8b,0x94,0x2b,0xbc,0x2c,0x0,0x0,0x89,0x84,0x2b,0xb8,0x2c,0x0,0x0,0x49,0x8b,0x87,0xd4,0xfe,0xff,0xff,0x48,0x89,0x84,0x2b,0xc0,0x2c,0x0,0x0,0x41,0xf,0xb6,0x7,0x88,0x84,0x2b,0x54,0x2d,0x0,0x0,0x41,0x8b,0x87,0xc0,0xfe,0xff,0xff,0x89,0x84,0x2b,0xc8,0x2c,0x0,0x0};
-inline constexpr unsigned char pin2[]={0x8b,0x1,0x85,0xc0,0x75,0x7,0x8b,0x5,0xbc,0x24,0x1a,0x1,0xc3,0x83,0xe0,0x3f,0xff,0xc0,0xc3};
+inline constexpr unsigned char pin2[]={0x8b,0x1,0x85,0xc0,0x75,0x7,0x8b,0x5,0xfc,0x24,0x1a,0x1,0xc3,0x83,0xe0,0x3f,0xff,0xc0,0xc3};
 inline constexpr unsigned char pin3[]={0xff,0xc8,0x83,0xf8,0x10};
 inline constexpr unsigned char pin4[]={0x48,0x8d,0x14,0x80};
 inline constexpr unsigned char pin5[]={0x48,0xc1,0xe2,0x5};
@@ -1662,5 +1662,5 @@ inline constexpr unsigned char pin9[]={0x4c,0x8d,0x44,0x24,0x30};
 inline constexpr unsigned char pin10[]={0x4d,0x8b,0xf8};
 inline constexpr unsigned char pin11[]={0xc7,0x0,0xb9,0x88,0xb1,0x6};
 inline constexpr unsigned char pin12[]={0x4d,0x8b,0xc7};
-inline constexpr CodePin code[]={{0x3af4b0,pin0,sizeof pin0},{0x3b36e7,pin1,sizeof pin1},{0x3bb430,pin2,sizeof pin2},{0x48771a,pin3,sizeof pin3},{0x487724,pin4,sizeof pin4},{0x48772d,pin5,sizeof pin5},{0x48773e,pin6,sizeof pin6},{0xeedc25,pin7,sizeof pin7},{0xeedc40,pin8,sizeof pin8},{0xeedc4a,pin9,sizeof pin9},{0xeec3f7,pin10,sizeof pin10},{0xeec43c,pin11,sizeof pin11},{0xeec535,pin12,sizeof pin12}};
+inline constexpr CodePin code[]={{0x3af4b0,pin0,sizeof pin0},{0x3b36e7,pin1,sizeof pin1},{0x3bb430,pin2,sizeof pin2},{0x48771a,pin3,sizeof pin3},{0x487724,pin4,sizeof pin4},{0x48772d,pin5,sizeof pin5},{0x48773e,pin6,sizeof pin6},{0xeedcf5,pin7,sizeof pin7},{0xeedd10,pin8,sizeof pin8},{0xeedd1a,pin9,sizeof pin9},{0xeec4c7,pin10,sizeof pin10},{0xeec50c,pin11,sizeof pin11},{0xeec605,pin12,sizeof pin12}};
 }}}

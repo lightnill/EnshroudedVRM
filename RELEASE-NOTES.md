@@ -1,6 +1,18 @@
-# EnshroudedVRM 0.6.5.1
+# EnshroudedVRM 0.7.0
+
+## Downgrading from 0.7.0 to 0.6.5.1
+
+Turn off Lip-sync for other players and let the mod save before downgrading
+to 0.6.5.1. Alternatively, close the game and remove the "remoteVoiceEnabled"
+entry from %LOCALAPPDATA%\EnshroudedVRM\State\mod-settings.json.
+The mod omits this key when remote lip-sync is off.
+If the key is present, 0.6.5.1 falls back to defaults and refuses to save settings.
 
 Avatar replacement supports Enshrouded for Windows x64 on Steam build 27410447.
+
+## New in 0.7.0
+
+In F8, assign a VRM to a player, then enable **Lip-sync for other players** (off by default). When that player's VRM is active, its mouth follows the proximity voice you hear in multiplayer. The mod processes audio the game already receives on your PC. It adds no network traffic and saves no audio. Your own **Voice to viseme** switch works independently. Both features share mouth strength, sensitivity and smoothing.
 
 ## New in 0.6.5.1
 
@@ -54,10 +66,10 @@ Restores avatar replacement for Steam build 27410447 by updating the game addres
 - Each player's replacement can recover independently. The renderer reuses resources and enables the early pose decoder by default. Low-light shadow and highlight appearance can still vary by model.
 - F8 reports identify the running package and runtime. The menu has presentation and fallback fixes for different display configurations.
 
-## Upgrading from 0.5.0, 0.6.0, 0.6.1, 0.6.2, 0.6.3, 0.6.4, 0.6.4.1, 0.6.4.2 or 0.6.5
+## Upgrading from 0.5.0, 0.6.0, 0.6.1, 0.6.2, 0.6.3, 0.6.4, 0.6.4.1, 0.6.4.2, 0.6.5 or 0.6.5.1
 
 1. Close the game. Back up personal VRMs and %LOCALAPPDATA%\EnshroudedVRM\State, including player-model-assignments.json. Keep that backup if you might roll back. After 0.6.x writes avatar settings, restore the 0.5.0 backup before starting 0.5.0 again. The older version cannot read the new format and can overwrite your profiles.
-2. With Kiln, use the EnshroudedVRM.dll and dinput8-chain.ini instructions in README.md and continue at step 3. For a manual standalone install, extract the whole player ZIP beside enshrouded.exe and overwrite the package files. Keep personal models and any existing dinput8.chainload.dll. Replace the supplied dinput8.dll as part of this update. For Vortex, switch the enabled package to 0.6.5.1 and deploy with the game closed.
+2. With Kiln, use the EnshroudedVRM.dll and dinput8-chain.ini instructions in README.md and continue at step 3. For a manual standalone install, extract the whole player ZIP beside enshrouded.exe and overwrite the package files. Keep personal models and any existing dinput8.chainload.dll. Replace the supplied dinput8.dll as part of this update. For Vortex, switch the enabled package to 0.7.0 and deploy with the game closed.
 3. Start through Steam and open F8. A model with a saved preset retains it. A model without a saved preset uses MToon. If the mod fails to load, first check the game build and re-extract the complete ZIP. Leave saves, settings and shader caches in place.
 
 For voice options, installation and debug reports see README.md and MOD-SETTINGS.txt. The sample avatar and third-party components retain their original licences.

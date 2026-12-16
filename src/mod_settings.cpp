@@ -75,7 +75,7 @@ ModSettingsLoad read_mod_settings(const std::filesystem::path& path)noexcept {
         for(const auto& item:json.items()){
             const auto& key=item.key();
             if(key!="schemaVersion"&&key!="voiceEnabled"&&key!="mouthStrength"&&key!="sensitivity"&&
-                key!="smoothingMs"&&key!="menuHotkey"&&(legacy||(key!="voiceSource"&&key!="microphoneDeviceId")))return result;
+                key!="smoothingMs"&&key!="menuHotkey"&&(legacy||(key!="remoteVoiceEnabled"&&key!="voiceSource"&&key!="microphoneDeviceId")))return result;
         }
         if(json.contains("voiceEnabled")&&json["voiceEnabled"].is_boolean())s.voice_enabled=json["voiceEnabled"].get<bool>();
         integer(json,"mouthStrength",0,100,s.strength);
@@ -83,6 +83,10 @@ ModSettingsLoad read_mod_settings(const std::filesystem::path& path)noexcept {
         integer(json,"smoothingMs",20,140,s.smoothing_ms);
         integer(json,"menuHotkey",0x70,0x7b,s.hotkey);
         if(!legacy){
+            if(json.contains("remoteVoiceEnabled")){
+                if(!json["remoteVoiceEnabled"].is_boolean())return result;
+                s.remote_voice_enabled=json["remoteVoiceEnabled"].get<bool>();
+            }
             if(json.contains("voiceSource")&&json["voiceSource"]=="microphone")s.voice_source=VoiceInputSource::Microphone;
             if(json.contains("microphoneDeviceId")&&json["microphoneDeviceId"].is_string()){
                 auto id=json["microphoneDeviceId"].get<std::string>();
@@ -99,9 +103,10 @@ static bool commit_mod_settings(const std::filesystem::path& path,const ModSetti
         detail::RuntimeDirectory parent(detail::runtime_settings_parent(path));
         const auto full=parent.path()/path.filename();
         bool missing=false;if(!detail::runtime_file_status(full,missing))return false;
-        const nlohmann::json json={{"schemaVersion",2},{"voiceEnabled",settings.voice_enabled},{"mouthStrength",settings.strength},
+        nlohmann::json json={{"schemaVersion",2},{"voiceEnabled",settings.voice_enabled},{"mouthStrength",settings.strength},
             {"sensitivity",settings.sensitivity},{"smoothingMs",settings.smoothing_ms},{"menuHotkey",settings.hotkey},
             {"voiceSource",settings.voice_source==VoiceInputSource::Microphone?"microphone":"game"},{"microphoneDeviceId",microphone_device_id(settings)}};
+        if(settings.remote_voice_enabled)json["remoteVoiceEnabled"]=true;
         const auto bytes=json.dump(2)+'\n';if(bytes.size()>4096)return false;
         static std::atomic<unsigned> serial{0};
         File file;for(unsigned n=0;n<8;++n){temporary=full;temporary+=L".tmp-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(serial.fetch_add(1));

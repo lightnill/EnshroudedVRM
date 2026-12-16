@@ -1,4 +1,12 @@
-EnshroudedVRM 0.6.5.1 — current bugs and incomplete features
+EnshroudedVRM 0.7.0 — current bugs and incomplete features
+
+Downgrading from 0.7.0 to 0.6.5.1
+
+Turn off Lip-sync for other players and let the mod save before downgrading
+to 0.6.5.1. Alternatively, close the game and remove the "remoteVoiceEnabled"
+entry from %LOCALAPPDATA%\EnshroudedVRM\State\mod-settings.json.
+The mod omits this key when remote lip-sync is off.
+If the key is present, 0.6.5.1 falls back to defaults and refuses to save settings.
 
 This implementation is still buggy and incomplete. It is not at the intended
 quality/stability level. There is no Preview suffix in the release name.
@@ -25,8 +33,9 @@ Other players default to native models. Assignments are local and remembered per
 account on this PC. Player N labels may change. Nothing sends model files or
 preferences to another client. Remote world models work; remote previews are not
 included. Shader profiles are shared by model content, not private to a player.
-OTHER PLAYERS' VISEMES / AUDIO LIP SYNC ARE NOT IMPLEMENTED.
-Voice source and mouth settings always animate You. Game voice needs active
+Lip-sync for other players is off by default. It requires an active VRM and
+incoming in-game proximity voice. Mouth tuning is shared. No extra network traffic.
+The local voice source animates You. Game voice needs active
 in-game voice chat; local microphone works offline and ignores game mute/PTT.
 Native armor is not fitted automatically to the VRM.
 

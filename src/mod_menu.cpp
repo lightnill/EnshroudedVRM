@@ -72,6 +72,15 @@ void feed_mod_menu_input(const ModInputBatch& batch,float x,float y,ModMenuPlace
     }
     if(positioned)io.AddMousePosEvent(x,y);
 }
+const char* mod_remote_voice_status(const ModSettings& settings,const ModMenuStatus& status)noexcept {
+    if(!settings.remote_voice_enabled)return "Off";
+    switch(status.remote_voice){
+        case RemoteVoiceState::Ready:return "Ready";
+        case RemoteVoiceState::Declined:return "Declined";
+        case RemoteVoiceState::Unavailable:return "Unavailable";
+        default:return "Starting";
+    }
+}
 const char* mod_voice_status(const ModSettings& settings,const ModMenuStatus& status)noexcept {
     if(!settings.voice_enabled)return "Off";
     if(status.starting)return "Starting";
@@ -90,7 +99,7 @@ bool draw_mod_menu(ModSettings& settings,const ModMenuStatus& status,bool& expan
     const auto& io=ImGui::GetIO();const float width=std::max(96.f,std::min(504.f,io.DisplaySize.x-24));
     if(ImGui::IsMouseClicked(0))placement.dragging=false;
     const bool has_players=status.avatar&&status.avatar->players&&!status.avatar->players->empty();
-    const float wanted_height=(expanded?(settings.voice_source==VoiceInputSource::Microphone?812.f:716.f):372.f)+
+    const float wanted_height=(expanded?(settings.voice_source==VoiceInputSource::Microphone?860.f:764.f):420.f)+
         (status.avatar?(placement.appearance_expanded?650.f:240.f)+(!status.avatar->replacement_enabled?60.f:0.f):0.f)+
         (has_players?180.f:0.f)+
         (status.avatar&&status.avatar->material_correction_count?100.f:0.f)+
@@ -168,6 +177,18 @@ bool draw_mod_menu(ModSettings& settings,const ModMenuStatus& status,bool& expan
     else if(status.mouth==ModMouthSupport::Unavailable)detail="Avatar mouth animation is unavailable.";
     ImGui::SetWindowFontScale(.8f);ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"%s",detail);ImGui::SetWindowFontScale(1);
     ImGui::Dummy({0,2});
+    if(ImGui::Checkbox("Lip-sync for other players",&settings.remote_voice_enabled))changed=true;
+    if(layout)layout->remote_voice=last_rect();
+    const auto* remote_status=mod_remote_voice_status(settings,status);
+    if(settings.remote_voice_enabled&&status.remote_voice==RemoteVoiceState::Declined)
+        ImGui::TextWrapped("%s - restart to retry.",remote_status);
+    else if(settings.remote_voice_enabled&&status.remote_voice==RemoteVoiceState::Unavailable)
+        ImGui::TextWrapped("%s - retrying on speech.",remote_status);
+    else{
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(),a.x-ImGui::GetWindowPos().x+inner-ImGui::CalcTextSize(remote_status).x));
+        ImGui::TextUnformatted(remote_status);
+    }
     if(ImGui::Button(expanded?"-  Adjust mouth movement":"+  Adjust mouth movement",{inner,36}))expanded=!expanded;
     if(layout)layout->expand=last_rect();
     if(expanded){
@@ -198,7 +219,7 @@ bool draw_mod_menu(ModSettings& settings,const ModMenuStatus& status,bool& expan
             }
             ImGui::SetWindowFontScale(.75f);ImGui::TextWrapped("Independent of game mute and push-to-talk. Turn Voice to viseme Off to stop listening.");ImGui::SetWindowFontScale(1);
         }
-        ImGui::Dummy({0,2});ImGui::BeginDisabled(!settings.voice_enabled);
+        ImGui::Dummy({0,2});ImGui::BeginDisabled(!settings.voice_enabled&&!settings.remote_voice_enabled);
         changed|=slider("Mouth strength","##mouth-strength",settings.strength,0,100,"%",inner,layout?&layout->strength:nullptr);
         ImGui::Dummy({0,2});changed|=slider("Sensitivity","##sensitivity",settings.sensitivity,0,100,"%",inner,layout?&layout->sensitivity:nullptr);
         ImGui::Dummy({0,2});changed|=slider("Smoothing","##smoothing",settings.smoothing_ms,20,140," ms",inner,layout?&layout->smoothing:nullptr);
@@ -233,7 +254,7 @@ bool draw_mod_menu(ModSettings& settings,const ModMenuStatus& status,bool& expan
             }
             ImGui::SetWindowFontScale(.75f);
             ImGui::TextWrapped("Models are visible on this PC. Other players start with no replacement.");
-            if(!avatar.subject.empty())ImGui::TextWrapped("Voice controls always follow You.");
+            if(!avatar.subject.empty())ImGui::TextWrapped("Audio source controls your voice. Mouth adjustments apply to all players.");
             ImGui::SetWindowFontScale(1);
         }
         ImGui::TextUnformatted("Avatar");

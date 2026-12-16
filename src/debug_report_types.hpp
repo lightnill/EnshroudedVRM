@@ -18,7 +18,7 @@ struct DebugReportGpuInfo {bool available=false,shared_memory=false;std::string 
 struct DebugReportSystem {std::string cpu_model;std::uint32_t logical_processors=0,physical_cores=0,windows_build=0;
     std::uint64_t ram_total=0,ram_available=0,working_set=0,private_bytes=0;DebugReportGpuInfo gpu;};
 struct DebugReportMaterial {std::uint32_t index=0,preset=0;};
-struct DebugReportSettings {bool available=false,avatar_available=false,appearance_available=false,replacement_enabled=true,voice_enabled=false;std::uint32_t voice_source=0,strength=85,sensitivity=50,smoothing_ms=60,whole_preset=0;
+struct DebugReportSettings {bool available=false,avatar_available=false,appearance_available=false,replacement_enabled=true,voice_enabled=false,remote_voice_enabled=false;std::uint32_t voice_source=0,strength=85,sensitivity=50,smoothing_ms=60,whole_preset=0;
     std::vector<DebugReportMaterial> materials;};
 struct DebugReportModel {bool available=false,bundled_sample=false,morphs_known=false;std::uint32_t vrm_version=0,mouth_shapes=0;
     std::uint64_t meshes=0,vertices=0,indices=0,materials=0,joints=0,morphs=0,textures=0,texture_bytes=0,material_correction_count=0;

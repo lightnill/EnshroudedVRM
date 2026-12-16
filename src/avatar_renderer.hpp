@@ -1,12 +1,14 @@
 #pragma once
 #include <vulkan/vulkan.h>
 #include <memory>
+#include <optional>
 #include "native_publication.hpp"
 #include "native_player_pose_owner.hpp"
 #include "mod_menu_status.hpp"
 #include "avatar_service.hpp"
 
 namespace evrm {
+namespace remote_voice {class RenderFrame;}
 class GpuProbe;
 class GraphicsState;
 struct NativePoseOwner;
@@ -29,8 +31,9 @@ public:
     bool stage_player_candidate(const AvatarCandidatePtr&,bool gpu_ready,std::string& error)noexcept;
     bool commit_player_candidate(const AvatarCandidate&,std::uint64_t source_epoch)noexcept;
     void retain_player_models(const std::vector<AvatarSubjectSelection>&)noexcept;
+    std::optional<remote_voice::RenderFrame> remote_mouths(const std::vector<AvatarSubjectSelection>*)noexcept;
     bool before_present_players(VkQueue,const VkPresentInfoKHR&,GpuProbe&,GraphicsState&,
-        bool& consumed_waits,std::uint64_t source_buffer_epoch,const std::vector<NativePlayerPoseOwner>&)noexcept;
+        bool& consumed_waits,std::uint64_t source_buffer_epoch,const std::vector<NativePlayerPoseOwner>&,const remote_voice::RenderFrame* remote=nullptr)noexcept;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl;

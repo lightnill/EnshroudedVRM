@@ -1,14 +1,22 @@
-# EnshroudedVRM 0.6.5.1
+# EnshroudedVRM 0.7.0
 
-Play Enshrouded as your VRM avatar. By **lightnill**.
+Play Enshrouded as your VRM avatar. By **lightnill**. [Source and releases on GitHub](https://github.com/lightnill/EnshroudedVRM)
 
 The Portuguese installation guide is LEIA-ME-PT-BR.txt at the top of the player ZIP.
 
-**Active work in progress.** Avatar replacement, MToon shading, optional outlines, local voice lip sync and Kiln chainloading are working on supported builds. Reflections, matcaps, transparency and low-light shading are still being refined, HDR and frame generation are not supported yet, and lip sync/visemes for other players are not implemented yet. Brief native-character fallbacks and loading or frame-time spikes can still occur on heavy models.
+**Active work in progress.** Avatar replacement, MToon shading, optional outlines, local voice lip sync and Kiln chainloading are working on supported builds. Reflections, matcaps, transparency and low-light shading are still being refined. HDR and frame generation remain unsupported. Brief native-character fallbacks and loading or frame-time spikes can still occur on heavy models.
 
 **Development note:** This mod is built with extensive AI coding assistance, directed, tested, and verified by the author. Full source code and exact-hash VirusTotal scan results are published with each release so anyone can inspect or rebuild it.
 
 Avatar replacement supports Enshrouded Steam build **27410447**. The optional input loader can start independently on other game builds.
+
+Launch normally in SDR. Administrator mode, HDR and frame generation are unsupported. If your PC sustains 30 FPS but struggles to hold 60, try a 30 FPS cap for steadier motion.
+
+## New in 0.7.0
+
+In F8, assign a VRM to a player, then enable **Lip-sync for other players** (off by default). When that player's VRM is active, its mouth follows the proximity voice you hear in multiplayer. The mod processes audio the game already receives on your PC. It adds no network traffic and saves no audio. Your own **Voice to viseme** switch works independently. Both features share mouth strength, sensitivity and smoothing.
+
+**Going back to 0.6.5.1?** Turn off **Lip-sync for other players** and let settings save before downgrading. Alternatively, close the game and remove the "remoteVoiceEnabled" entry from %LOCALAPPDATA%\EnshroudedVRM\State\mod-settings.json. Otherwise 0.6.5.1 uses defaults and cannot save your preferences.
 
 ## New in 0.6.5.1
 
@@ -59,9 +67,9 @@ For world avatars with both opaque or cutout and alpha-blended materials, the mo
 
 ## Install and play
 
-1. Use **EnshroudedVRM-0.6.5.1.zip**.
+1. Use **EnshroudedVRM-0.7.0.zip**.
 2. Close Enshrouded. In Steam, choose **Manage > Browse local files** and find **enshrouded.exe**.
-3. Back up personal VRMs and %LOCALAPPDATA%\EnshroudedVRM\State. When updating a manual 0.5.0, 0.6.0, 0.6.1, 0.6.2, 0.6.3, 0.6.4, 0.6.4.1, 0.6.4.2 or 0.6.5 install, overwrite all package files together. The game saves and shader caches can stay in place. If returning to 0.5.0 later, restore your matching settings backup before launch. The older runtime can overwrite profiles saved by 0.6.x.
+3. Back up personal VRMs and %LOCALAPPDATA%\EnshroudedVRM\State. When updating a manual 0.5.0, 0.6.0, 0.6.1, 0.6.2, 0.6.3, 0.6.4, 0.6.4.1, 0.6.4.2, 0.6.5 or 0.6.5.1 install, overwrite all package files together. The game saves and shader caches can stay in place. If returning to 0.5.0 later, restore your matching settings backup before launch. The older runtime can overwrite profiles saved by 0.6.x or 0.7.0.
 
 4. **If you use Kiln**, follow **Optional early chain loading with Kiln** below. Keep Kiln’s **dinput8.dll** in place, use **EnshroudedVRM.dll** and **dinput8-chain.ini**, then continue at step 5. **For standalone installation**, first check which mod owns dinput8.dll. If another mod already owns **dinput8.dll**, preserve that file as **dinput8.chainload.dll** in the same game folder before installing the mod. Do not overwrite an existing chainload file or rename an unidentified DLL. Replace an older EnshroudedVRM dinput8.dll directly; do not chain it. Then extract the complete ZIP and copy the new **dinput8.dll** and the entire **EnshroudedVRM** folder beside **enshrouded.exe**. Avoid a duplicated folder level. The Portuguese guide at the ZIP root is optional documentation.
 5. Launch normally through Steam and press **F8** (or **Fn + F8** on some laptops). Choose a player, disable **No model replacement**, and use **Browse...** or the model list. The original character stays visible until the model is ready.
@@ -107,7 +115,7 @@ The optional bundled sample avatar, assembled by Lightnill using VRoid Studio de
 
 Enable Voice to viseme in F8. **Game voice** uses your local outgoing game-voice audio and requires a voice-enabled session; Single Player may not activate it. **Local microphone** works offline, follows Windows default input or a selected device, and is independent of the game's mute/push-to-talk. Strength, sensitivity and smoothing are adjustable; no manual vowel calibration is required.
 
-Voice always animates **You**, regardless of the selected Player control. **Other players' voice-driven visemes/lip sync do not work yet.** Processing is local; the mod does not record/upload audio or transmit additional viseme data. The game's own voice networking is unchanged.
+Your voice animates **You**, regardless of the selected player. Use **Lip-sync for other players** for incoming proximity voice. Processing is local; the mod does not record/upload audio or transmit additional viseme data. The game's own voice networking is unchanged.
 
 ## Settings and updating
 

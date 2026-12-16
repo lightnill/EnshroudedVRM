@@ -50,6 +50,18 @@ inline std::string debug_report_safe_event(std::string_view source)noexcept {
             if(source.substr(0,4)=="pid="){if(end==std::string_view::npos)return {};source.remove_prefix(end+1);}
             end=source.find(' ');name=source.substr(0,end);
         }
+        if(name=="remote-voice.ready")return std::string(name);
+        if(name=="remote-voice.declined"||name=="remote-voice.context"){
+            // Only literal setup diagnostics may enter an exported report.
+            const auto reason=report_log_detail::field(source,"reason");
+            for(auto known:{"setup","worker","hooks","initialization","module","disk-read","disk-headers",
+                    "memory-headers","header-mismatch","build-identity","sdk-file","sdk-hash","sdk-load",
+                    "sdk-loaded-file","sdk-exports","sdk-version","sdk-lifetime","sdk-initialize","sdk-context"})
+                if(reason==known)return std::string(name)+" reason="+known;
+            for(auto prefix:{"disk-","memory-"})for(auto pin:{"decoder","decoderCall","receive","receiveCall","table","stream","output","identity"})
+                if(reason==std::string(prefix)+pin)return std::string(name)+" reason="+prefix+pin;
+            return std::string(name);
+        }
         if(name=="native-prepare-compile"){
             const auto key=report_log_detail::field(source,"key"),ready=report_log_detail::field(source,"ready");
             const auto elapsed=report_log_detail::field(source,"elapsed-ms");double duration=0;

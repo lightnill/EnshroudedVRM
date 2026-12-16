@@ -6,6 +6,7 @@
 #include <windows.h>
 namespace evrm {
 namespace {
+std::atomic<RemoteRequest> remote_request{nullptr};
 std::atomic<MicrophoneSource*> microphone{nullptr};
 VoiceInputRouter& router(){
     static VoiceInputRouter value({nullptr,
@@ -16,10 +17,11 @@ VoiceInputRouter& router(){
     return value;
 }
 }
-void initialize_voice_inputs()noexcept{
+void initialize_voice_inputs(RemoteRequest remote)noexcept{
     if(!runtime_startup_context().ready())return;
     static std::once_flag once;
-    try{std::call_once(once,[]{
+    try{std::call_once(once,[remote]{
+        remote_request.store(remote,std::memory_order_release);
         initialize_local_voice_observer();
         HMODULE pinned=nullptr;
         if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(&initialize_voice_inputs),&pinned))return;
@@ -30,6 +32,7 @@ void initialize_voice_inputs()noexcept{
 }
 void request_voice_inputs(const ModSettings& settings)noexcept{
     if(!runtime_startup_context().ready())return;
+    if(const auto remote=remote_request.load(std::memory_order_acquire);remote&&valid_mod_settings(settings))remote(settings);
     const auto previous=router().selection();if(!router().request(settings))return;
     if(!previous||previous->settings.voice_source!=settings.voice_source||previous->settings.voice_enabled!=settings.voice_enabled||
         microphone_device_id(previous->settings)!=microphone_device_id(settings))log_event_lazy([&]{return "voice-input.source mode="+

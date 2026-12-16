@@ -9,12 +9,13 @@ struct ModSettings {
     std::uint32_t strength=85,sensitivity=50,smoothing_ms=60,hotkey=0x77;
     VoiceInputSource voice_source=VoiceInputSource::Game;
     MicrophoneDeviceId microphone_device{};
+    bool remote_voice_enabled=false;
 };
 inline const std::string& microphone_device_id(const ModSettings& settings)noexcept {
     static const std::string empty;return settings.microphone_device?*settings.microphone_device:empty;
 }
 inline bool equal_mod_settings(const ModSettings& a,const ModSettings& b)noexcept {
-    return a.voice_enabled==b.voice_enabled&&a.strength==b.strength&&a.sensitivity==b.sensitivity&&
+    return a.remote_voice_enabled==b.remote_voice_enabled&&a.voice_enabled==b.voice_enabled&&a.strength==b.strength&&a.sensitivity==b.sensitivity&&
         a.smoothing_ms==b.smoothing_ms&&a.hotkey==b.hotkey&&a.voice_source==b.voice_source&&microphone_device_id(a)==microphone_device_id(b);
 }
 bool valid_mod_settings(const ModSettings&)noexcept;

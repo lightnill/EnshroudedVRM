@@ -71,6 +71,9 @@
 .\src\local_voice_observation.cpp
 .\src\local_voice_copy.cpp
 .\src\local_voice_observer.cpp
+.\src\remote_voice_observation.cpp
+.\src\remote_voice_observer.cpp
+.\src\remote_voice_worker.cpp
 .\src\native_preview_handoff.cpp
 .\src\native_relative_call.cpp
 .\src\voice_clock.cpp

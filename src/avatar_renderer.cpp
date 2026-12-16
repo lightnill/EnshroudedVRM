@@ -19,6 +19,7 @@
 #include "native_tool_slots.hpp"
 #include "voice_inputs.hpp"
 #include "mouth_publication.hpp"
+#include "remote_voice_render.hpp"
 #include "mod_settings_service.hpp"
 #include "fallback_diagnostics.hpp"
 #include "avatar_runtime.hpp"
@@ -177,7 +178,8 @@ struct AvatarCpuModel {
         std::array<double,5>& timings,bool report_ambiguity=false,bool* source_valid=nullptr,
         const std::shared_ptr<const NativePoseOwner>& pose_owner={},std::string* failure_detail=nullptr,
         const std::string& subject={},NativePlayerIdentity identity={},std::uint64_t assignment_generation=0,
-        const std::shared_ptr<const AvatarAppearance>& appearance={}) {
+        const std::shared_ptr<const AvatarAppearance>& appearance={},
+        const remote_voice::RenderFrame* remote=nullptr) {
         if(source_valid)*source_valid=false;
         if(failure_detail)failure_detail->clear();
         const auto started=std::chrono::steady_clock::now();
@@ -290,7 +292,8 @@ struct AvatarCpuModel {
         auto skinning=std::make_shared<NativeSkinPose>(make_native_skin_pose(native_skin_asset,pose));
         if(!*skinning)throw std::runtime_error("Native skin pose: "+skinning->error);
         publication->geometry=native_skin_asset->layout;publication->skinning=std::move(skinning);
-        apply_native_mouth_weights(*publication,subject.empty()?current_mouth:MouthSnapshot{},mouth_strength);
+        apply_native_mouth_weights(*publication,subject.empty()?current_mouth:
+            remote?remote->lookup(identity):MouthSnapshot{},mouth_strength);
 #ifdef EVRM_DEV_HELPER
         if(replay.job){
             replay.job->reference=std::move(pose);replay.job->reference_hands=publication->tool_hands;
@@ -342,8 +345,9 @@ struct AvatarRenderer::Impl {
     };
     std::map<std::string,PlayerModelState> players;
     std::unique_ptr<EnshroudedBridge> bridge;
-    bool active=false;
+    std::atomic<bool> active{false};
     std::shared_ptr<const NativeAvatarPublication> publication;
+    remote_voice::RenderFrame remote_frame;
     MouthSnapshot current_mouth;
     float mouth_strength=.85f;
     float debug_offset=0.75f;
@@ -509,7 +513,8 @@ void AvatarRenderer::retain_player_models(const std::vector<AvatarSubjectSelecti
     }catch(...){}
 }
 bool AvatarRenderer::before_present_players(VkQueue queue,const VkPresentInfoKHR& present,GpuProbe& probe,GraphicsState& graphics,bool& consumed,
-    std::uint64_t source_buffer_epoch,const std::vector<NativePlayerPoseOwner>& player_owners)noexcept {
+    std::uint64_t source_buffer_epoch,const std::vector<NativePlayerPoseOwner>& player_owners,
+    const remote_voice::RenderFrame* remote)noexcept {
     consumed=false;if(!enabled()||present.swapchainCount!=1)return false;
     try {
         std::lock_guard<std::mutex> resources(impl->resource_mutex);
@@ -608,7 +613,8 @@ bool AvatarRenderer::before_present_players(VkQueue queue,const VkPresentInfoKHR
                 auto value=hold_native_contact_publication(leaf,source_buffer_epoch,GetTickCount64(),cohort_serial,raw,owner);
                 if(!value)continue;
                 auto result=std::make_shared<NativeAvatarPublication>(*value);result->presentation_serial=capture_sequence;
-                apply_native_mouth_weights(*result,result->subject.empty()?impl->current_mouth:MouthSnapshot{},impl->mouth_strength);
+                apply_native_mouth_weights(*result,result->subject.empty()?impl->current_mouth:
+                    remote?remote->lookup(identity):MouthSnapshot{},impl->mouth_strength);
                 if(service)result->appearance=service->appearance_for(model->prepared);
                 if(!group)group=std::move(result);else group->additional_subjects.push_back(std::move(result));
             }
@@ -676,7 +682,7 @@ bool AvatarRenderer::before_present_players(VkQueue queue,const VkPresentInfoKHR
                     if(!state.model||!target_enabled(item.first)||!owner_for(item.first))continue;
                     try{append(state.model->build_native_view(impl->pose_observer(),view,cohort_serial,capture_sequence,
                         *impl->bridge,MouthSnapshot{},impl->mouth_strength,impl->debug_offset,impl->timings,false,nullptr,owner_for(item.first),nullptr,
-                        item.first,identity_for(item.first),generation_for(item.first),appearance(*state.model)));
+                        item.first,identity_for(item.first),generation_for(item.first),appearance(*state.model),remote));
                     }catch(const std::exception&){/* An off-screen/unavailable subject stays native. */}
                 }
                 if(group&&!native_publication_subjects_valid(group))group.reset();
@@ -695,7 +701,7 @@ bool AvatarRenderer::before_present_players(VkQueue queue,const VkPresentInfoKHR
                     bool source_valid=false;
                     try{auto candidate=state.staged_model->build_native_view(impl->pose_observer(),view,cohort_serial,capture_sequence,
                         *impl->bridge,MouthSnapshot{},impl->mouth_strength,impl->debug_offset,impl->timings,false,&source_valid,owner_for(item.first),nullptr,
-                        item.first,identity_for(item.first),state.staged->generation,appearance(*state.staged_model));
+                        item.first,identity_for(item.first),state.staged->generation,appearance(*state.staged_model),remote);
                         if(!state.staged_publication)state.staged_publication=std::move(candidate);
                         else {auto combined=std::make_shared<NativeAvatarPublication>(*state.staged_publication);combined->additional_views.push_back(std::move(candidate));state.staged_publication=std::move(combined);}
                     }catch(const std::exception& error){observe_avatar_loading(state.staged?state.staged->generation:0,AvatarLoadStage::PoseError,"pose-rejected",error.what(),source_valid);if(source_valid)state.staged_failure="Model cannot use the current game pose";}
@@ -719,6 +725,11 @@ bool AvatarRenderer::before_present_players(VkQueue queue,const VkPresentInfoKHR
         }catch(const std::exception& error){pose_diagnostics.record(capture_facts,outcome.phase,error.what());impl->report(error.what());impl->active=false;return false;}
         catch(...){pose_diagnostics.record(capture_facts,outcome.phase,"Unknown renderer failure");impl->report("Unknown renderer failure");impl->active=false;return false;}
     }catch(const std::exception& error){impl->report(error.what());impl->active=false;return false;}catch(...){impl->report("Unknown renderer failure");impl->active=false;return false;}
+}
+std::optional<remote_voice::RenderFrame> AvatarRenderer::remote_mouths(const std::vector<AvatarSubjectSelection>* roster)noexcept {
+    auto* worker=remote_voice::frame();
+    if(!worker)return std::nullopt;
+    return impl->remote_frame.update(worker,impl->active?roster:nullptr);
 }
 ModMouthSupport AvatarRenderer::mouth_support()const noexcept {
     try{std::lock_guard<std::mutex> guard(impl->resource_mutex);

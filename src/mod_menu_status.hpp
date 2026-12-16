@@ -6,6 +6,7 @@
 namespace evrm {
 enum class ModMouthSupport:std::uint8_t {Ready,Partial,NoAvatar,NoShapes,Unavailable};
 struct ModMenuStatus {
+    RemoteVoiceState remote_voice=RemoteVoiceState::Off;
     VoiceActivity voice=VoiceActivity::Off;
     ModMouthSupport mouth=ModMouthSupport::NoAvatar;
     bool starting=false,save_failed=false;

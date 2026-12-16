@@ -2,6 +2,8 @@
 #include <array>
 #include <cstdint>
 namespace evrm {
+// VoiceSetup can warm the shared SDK without allocating an analysis context.
+const char* preload_automatic_voice()noexcept;
 struct AutomaticVoicePrediction {bool ready=false;std::array<float,15> visemes{};int frame_number=0,delay_ms=0;};
 class AutomaticVoiceClassifier {
 public:

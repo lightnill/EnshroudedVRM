@@ -24,6 +24,7 @@ extern "C" __declspec(dllexport) VkResult VKAPI_CALL vkNegotiateLoaderLayerInter
 #include "native_buffer_memory.hpp"
 #include "native_image_memory.hpp"
 #include "voice_inputs.hpp"
+#include "remote_voice_render.hpp"
 #include "mod_settings_service.hpp"
 #include "native_preview_handoff.hpp"
 #include "mod_overlay.hpp"
@@ -541,7 +542,7 @@ EVRM_EXPORT VkResult VKAPI_CALL vkCreateDevice(
             unhooked_device_command_resolved(inserted, "instance-pre-create", "instance");
         evrm::log_event("device.created");
         if(startup.ready()){
-            evrm::initialize_voice_inputs();
+            evrm::initialize_voice_inputs(&evrm::remote_voice::request);
             evrm::initialize_mod_settings_service(startup.state_directory);
             evrm::initialize_native_preview_handoff();
         }
@@ -571,6 +572,7 @@ EVRM_EXPORT void VKAPI_CALL vkDestroyDevice(VkDevice device, const VkAllocationC
         if(auto* images=state->native->image_memory())images->log_table_peaks();
     }
     state->native.reset();
+    if(state->avatar)if(auto* worker=evrm::remote_voice::frame())worker->clear_present();
     state->avatar.reset();
     state->probe.reset();
     state->deferred.reset();
@@ -629,11 +631,13 @@ EVRM_EXPORT VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue queue, const VkPresent
     const auto native_buffer_epoch=state->native?state->native->state().buffer_epoch():0;
     // Backend ownership is sampled before taking the renderer resource mutex;
     // model activation acquires those locks in the opposite call direction.
+    // Publish even when the last replacement disappears and pose work is skipped.
+    const auto remote_mouths=!retry&&state->avatar?state->avatar->remote_mouths(avatar_subjects.get()):std::nullopt;
     const auto pose_owners=!retry&&replacement_enabled&&info&&info->swapchainCount==1&&state->native&&state->avatar&&
         state->avatar->enabled()&&state->probe&&state->graphics&&avatar_subjects?
         state->native->player_pose_owners(native_buffer_epoch,*avatar_subjects):std::vector<evrm::NativePlayerPoseOwner>{};
     if (!retry && replacement_enabled && info && state->avatar && state->probe && state->graphics)
-        native_pose_complete=state->avatar->before_present_players(queue,*info,*state->probe,*state->graphics,consumed,native_buffer_epoch,pose_owners);
+        native_pose_complete=state->avatar->before_present_players(queue,*info,*state->probe,*state->graphics,consumed,native_buffer_epoch,pose_owners,remote_mouths?&*remote_mouths:nullptr);
     for(std::size_t candidate_index=0;!retry&&candidate_index<avatar_candidate_count&&avatar_service&&state->native&&state->avatar;++candidate_index){
         const auto& avatar_candidate=avatar_candidates[candidate_index];
         struct Activation {evrm::NativeBackend* backend;evrm::AvatarRenderer* renderer;const evrm::AvatarCandidate* candidate=nullptr;};
@@ -667,7 +671,7 @@ EVRM_EXPORT VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue queue, const VkPresent
         const auto family=queue_guard.family;
         const bool accessible=state->graphics&&info->swapchainCount==1&&info->pSwapchains&&info->pImageIndices&&state->graphics->swapchain_accessible(info->pSwapchains[0],info->pImageIndices[0],family);
         const auto& startup=evrm::runtime_startup_context();
-        evrm::ModMenuStatus status;status.voice=evrm::selected_voice_mouth_snapshot().activity;status.starting=evrm::selected_voice_starting();status.save_failed=!startup.state_writable||evrm::mod_settings_save_failed();
+        evrm::ModMenuStatus status;status.remote_voice=evrm::remote_voice::status();status.voice=evrm::selected_voice_mouth_snapshot().activity;status.starting=evrm::selected_voice_starting();status.save_failed=!startup.state_writable||evrm::mod_settings_save_failed();
         status.startup_ready=startup.ready();status.startup_version=startup.version.c_str();
         status.avatar=evrm::avatar_menu_snapshot();
         if(state->native&&status.avatar)status.mtoon=state->native->mtoon_menu_status(status.avatar->appearance,status.avatar->subject);

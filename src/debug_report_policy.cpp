@@ -102,7 +102,7 @@ DebugReportContents make_debug_report_contents(const DebugReportData& input){
     Json configured={{"mod_settings_available",settings.available},{"avatar_settings_available",settings.avatar_available},{"appearance_settings_available",settings.appearance_available},{"graphics_settings_available",!selected_graphics.empty()},{"graphics",selected_graphics}};
     configured["graphics_settings_source"]=selected_graphics.empty()?"unavailable":"saved-game-settings";
     configured["graphics_settings_live"]=false;
-    if(settings.available){configured["voice_enabled"]=settings.voice_enabled;configured["voice_source"]=settings.voice_source==1?"microphone":"game";configured["strength"]=std::min(settings.strength,100u);configured["sensitivity"]=std::min(settings.sensitivity,100u);configured["smoothing_ms"]=std::clamp(settings.smoothing_ms,20u,140u);}
+    if(settings.available){configured["voice_enabled"]=settings.voice_enabled;configured["remote_voice_enabled"]=settings.remote_voice_enabled;configured["voice_source"]=settings.voice_source==1?"microphone":"game";configured["strength"]=std::min(settings.strength,100u);configured["sensitivity"]=std::min(settings.sensitivity,100u);configured["smoothing_ms"]=std::clamp(settings.smoothing_ms,20u,140u);}
     if(settings.avatar_available)configured["replacement_enabled"]=settings.replacement_enabled;
     if(settings.appearance_available){configured["whole_model_preset"]=preset_name(settings.whole_preset);configured["material_overrides"]=Json::array();}
     for(const auto& material:settings.materials)if(settings.appearance_available&&configured["material_overrides"].size()<1024&&material.index<100000&&material.preset<=7)

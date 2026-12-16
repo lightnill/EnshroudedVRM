@@ -66,6 +66,9 @@ build\obj\mouth_deformation.obj
 build\obj\local_voice_observation.obj
 build\obj\local_voice_copy.obj
 build\obj\local_voice_observer.obj
+build\obj\remote_voice_observation.obj
+build\obj\remote_voice_observer.obj
+build\obj\remote_voice_worker.obj
 build\obj\native_preview_handoff.obj
 build\obj\native_relative_call.obj
 build\obj\voice_clock.obj

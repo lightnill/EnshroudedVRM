@@ -42,7 +42,8 @@ private:
     std::shared_ptr<const Selection> selection_;
     std::mutex changes_;
 };
-void initialize_voice_inputs()noexcept;
+using RemoteRequest=void(*)(const ModSettings&)noexcept;
+void initialize_voice_inputs(RemoteRequest remote=nullptr)noexcept;
 void request_voice_inputs(const ModSettings&)noexcept;
 void service_voice_inputs()noexcept;
 void poll_voice_inputs(std::uint64_t now_ms)noexcept;
